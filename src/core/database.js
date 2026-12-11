@@ -261,6 +261,13 @@ function init() {
       shown_at TEXT
     );
 
+    CREATE TABLE IF NOT EXISTS file_tags (
+      user_id INTEGER NOT NULL,
+      file_id INTEGER NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (user_id, file_id)
+    );
+
     CREATE TABLE IF NOT EXISTS bulletins (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       title TEXT NOT NULL,
@@ -1450,6 +1457,31 @@ const fileLibrary = {
   },
 };
 
+// Files a caller has tagged for a batch download.
+const fileTags = {
+  toggle(userId, fileId) {
+    return db.transaction(() => {
+      const exists = db.prepare('SELECT 1 FROM file_tags WHERE user_id = ? AND file_id = ?').get(userId, fileId);
+      if (exists) {
+        db.prepare('DELETE FROM file_tags WHERE user_id = ? AND file_id = ?').run(userId, fileId);
+        return false;
+      }
+      db.prepare('INSERT OR IGNORE INTO file_tags (user_id, file_id) VALUES (?, ?)').run(userId, fileId);
+      return true;
+    })();
+  },
+  list(userId) {
+    return db.prepare(`
+      SELECT t.file_id, f.filename, f.size, f.state FROM file_tags t
+      JOIN files f ON f.id = t.file_id
+      WHERE t.user_id = ? ORDER BY t.created_at ASC
+    `).all(userId);
+  },
+  clear(userId) {
+    return db.prepare('DELETE FROM file_tags WHERE user_id = ?').run(userId).changes;
+  },
+};
+
 // Bulletin operations
 const bulletins = {
   getActive() {
@@ -2074,6 +2106,7 @@ module.exports = {
   doors,
   callerNotes,
   fileLibrary,
+  fileTags,
   transfers,
   offlinePackets,
   hashPassword,

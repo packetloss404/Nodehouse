@@ -197,7 +197,20 @@ class BBSSession {
   }
 
   prompt(text) {
+    this.drawRail();
     this.write(`${ansi.brightCyan}    ${text}${ansi.brightWhite}`);
+  }
+
+  // Row-25 status rail: drawn just before every prompt so it is present on any
+  // finished screen without each renderer knowing about it.
+  railEnabled() {
+    return config.statusRail !== false && process.env.NODEHOUSE_STATUS_RAIL !== '0';
+  }
+
+  drawRail() {
+    if (!this.railEnabled() || !this.user) return;
+    const status = this.getMainStatus();
+    this.write(`\r\n${ansi.rail(status)}\r\n`);
   }
 
   receiveAsync(message) {
@@ -1765,7 +1778,7 @@ class BBSSession {
     }
 
     screen += `${d}    ├──────────────────────────────────────────────────────┤\r\n`;
-    screen += `${d}    │  ${y}[${w}U${y}]${c} Upload   [${w}D#${y}]${c} Download #   [${w}Q${y}]${c} Back                      ${d}    │\r\n`;
+    screen += `${d}    │  ${y}[${w}U${y}]${c} Upload  [${w}D#${y}]${c} Get  [${w}T#${y}]${c} Tag  [${w}B${y}]${c} Batch  [${w}C${y}]${c} Clear  [${w}Q${y}]${c} Back                      ${d}    │\r\n`;
     screen += `${d}    └──────────────────────────────────────────────────────┘${r}\r\n`;
 
     this.write(screen);
@@ -1803,6 +1816,44 @@ class BBSSession {
       this.write(ansi.pausePrompt);
       return;
     }
+    const tagMatch = upper.match(/^T\s*(\d+)$/);
+    if (tagMatch) {
+      const fileId = Number(tagMatch[1]);
+      const file = db.fileLibrary.get(fileId);
+      if (!file || file.state !== 'published' || file.area_id !== this.stateData.currentFileArea?.id) {
+        this.write(`${ansi.brightRed}    No file #${fileId} in this library.${ansi.reset}\r\n`);
+        this.showFileList();
+        return;
+      }
+      const on = db.fileTags.toggle(this.user.id, fileId);
+      this.write(`${ansi.brightGreen}    ${on ? 'Tagged' : 'Untagged'} #${fileId} ${file.filename}.${ansi.reset}\r\n`);
+      this.showFileList();
+      return;
+    }
+
+    if (upper === 'B') {
+      try {
+        const batch = this.fileService.createBatch(this.user);
+        this.write(`\r\n${ansi.brightGreen}    Batch of ${batch.count} file(s):${ansi.reset}\r\n`);
+        this.write(`${ansi.brightCyan}    /transfers/file/batch/${batch.token}${ansi.reset}\r\n`);
+        this.write(`${ansi.cyan}    One ZIP, works once, expires in 30 minutes.${ansi.reset}\r\n`);
+        db.fileTags.clear(this.user.id);
+      } catch (error) {
+        this.write(`${ansi.brightRed}    ${error.message}${ansi.reset}\r\n`);
+      }
+      this.pauseCallback = () => this.showFileList();
+      this.state = STATES.PAUSE;
+      this.write(ansi.pausePrompt);
+      return;
+    }
+
+    if (upper === 'C') {
+      const cleared = db.fileTags.clear(this.user.id);
+      this.write(`${ansi.brightGreen}    Cleared ${cleared} tag(s).${ansi.reset}\r\n`);
+      this.showFileList();
+      return;
+    }
+
     this.showFileList();
   }
 

@@ -42,7 +42,7 @@ The [traditional BBS research and loop design](docs/TRADITIONAL-BBS-RESEARCH.md)
 - **5 Persistent Door Games** — Trusted registry, daily launch allowances, bounded saves, completed-run scoring, and league tables; season storage is ready for scheduled competitions
 - **Packet Briefcase & QWK/REP** — One-time, expiring browser transfers export readable offline packets and import bounded replies; ZIP traversal, expansion, replay, conference access, and reply-parent checks guard the boundary
 - **SysOp Control Desk** — Role-separated moderator/SysOp permissions, profile and porch review, moderation queue, bounded audit history, MOTD/bulletin/user/message controls, node monitoring, and a token-authenticated dashboard
-- **File Libraries** — 4 browsable catalog areas for utilities, text files, caller uploads, and ANSI art (listing/catalog; transfer not yet wired)
+- **File Libraries** - 4 areas for utilities, text files, caller uploads, and ANSI art, with uploads that wait in quarantine for approval, one-use download links, `FILE_ID.DIZ` descriptions, and tag-and-batch ZIPs
 - **Persistent Storage** — SQLite (better-sqlite3, WAL mode, 28 tables) with scrypt-hashed passwords and call logging
 - **Deployment Guardrails** — Docker- and Railway-aware HTTP/Telnet ports, database health checks, secure production bootstrap, bounded login/registration/admin attempts, origin-checked WebSockets, CI, and end-to-end listener smoke tests
 
@@ -236,7 +236,7 @@ An interactive voting subsystem (`polls`, `poll_options`, `poll_votes` tables):
 | 3 | Community Uploads | Files shared by Nodehouse callers |
 | 4 | ANSI Art | ANSI art files and packs |
 
-> Note: file areas are browsable catalogs (listing + metadata). Actual upload/download transfer is not yet wired.
+> Callers upload with `U` and receive a one-use upload link; the bytes land in quarantine and wait for the SysOp to approve or reject them in the control desk. Approved files move to content-addressed storage and are served through one-use download links. If an upload is a ZIP containing `FILE_ID.DIZ`, its text becomes the default description (10 lines of 45 characters). `T#` tags files across the call and `B` builds one bounded ZIP; `C` clears the tags. Links expire after 30 minutes and cannot be replayed.
 
 ## Door Games
 

@@ -121,6 +121,24 @@ const ansi = {
   morePrompt: `${CSI}96m── ${CSI}97m[C]ontinue, [S]top, [N]onstop ${CSI}96m──${CSI}0m`,
 };
 
+// The status rail is printed as the last line before each prompt. It is a
+// normal output line rather than a cursor-addressed overlay: overlays merge
+// into the surrounding text when a client or test flattens the stream, and the
+// 80-column contract is easier to keep with a plain line.
+ansi.rail = (status = {}) => {
+  const parts = [];
+  parts.push(`N${String(status.nodeNum || 0)}`);
+  if (status.username) parts.push(String(status.username).slice(0, 16));
+  if (status.conference) parts.push(String(status.conference).slice(0, 14));
+  parts.push(`Mail ${Number(status.unreadMail) || 0}`);
+  parts.push(`New ${Number(status.unreadMessages) || 0}`);
+  if (status.menuMode) parts.push(String(status.menuMode).slice(0, 6));
+  const now = new Date();
+  parts.push(`${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`);
+  const text = parts.join(' | ');
+  return `${CSI}46;30m ${text.slice(0, 78).padEnd(78)} ${CSI}0m`;
+};
+
 const safeCharMap = new Map([
   ['─', '-'],
   ['│', '|'],
