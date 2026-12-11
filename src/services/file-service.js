@@ -6,11 +6,15 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const { readZip, createZip } = require('../packets/archive');
+const { decodeCp437 } = require('./ansi-gallery');
 const { canWrite, canAccessFileArea } = require('../core/caller-access');
 
 const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
 const TRANSFER_TTL_MS = 30 * 60 * 1000;
 const MAX_ACTIVE_TRANSFERS = 3;
+const BATCH_MAX_FILES = 25;
+const BATCH_MAX_BYTES = 8 * 1024 * 1024;
 
 function hashToken(token) {
   return crypto.createHash('sha256').update(String(token)).digest('hex');
@@ -18,6 +22,38 @@ function hashToken(token) {
 
 function expiry() {
   return new Date(Date.now() + TRANSFER_TTL_MS).toISOString().slice(0, 19).replace('T', ' ');
+}
+
+// FILE_ID.DIZ: an ASP description sidecar at the root of an uploaded archive.
+// It is uploader-supplied advertising, so it is normalised, stripped of ANSI,
+// capped at the documented 10 lines of 45 characters, and only used as a
+// default description.
+const DIZ_LINES = 10;
+const DIZ_WIDTH = 45;
+
+function extractDiz(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 4) return '';
+  if (buffer.readUInt32LE(0) !== 0x04034b50) return '';
+  let archive;
+  try {
+    archive = readZip(buffer, { entries: 64, entryBytes: 256 * 1024, totalBytes: 1024 * 1024 });
+  } catch {
+    return '';
+  }
+  let entry = null;
+  for (const [name, body] of archive) {
+    if (/^file_id\.diz$/i.test(name)) { entry = body; break; }
+  }
+  if (!entry) return '';
+  const text = decodeCp437(entry)
+    .replace(/\x1b\[[0-9;]*m/g, '')
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '')
+    .replace(/\r\n?/g, '\n');
+  return text.split('\n')
+    .map((line) => line.trim().slice(0, DIZ_WIDTH))
+    .filter((line, index, all) => line || all.slice(index).some(Boolean))
+    .slice(0, DIZ_LINES)
+    .join('\n');
 }
 
 class FileService {
@@ -68,6 +104,7 @@ class FileService {
     const file = this.db.fileLibrary.createQuarantined({
       areaId: Number(areaId),
       filename: row.filename,
+      description: extractDiz(content),
       size: content.length,
       uploadedBy: row.user_id,
       sha256,
@@ -124,6 +161,44 @@ class FileService {
     this.db.fileLibrary.incrementDownload(fileId);
     return { path: full, filename: file.filename, mime: file.mime || 'application/octet-stream', size: file.size };
   }
+
+  // One ZIP from the caller's tagged files, bounded like every other transfer
+  // and limited to files the caller may still access.
+  createBatch(user) {
+    const current = this.db.users.getById(user.id);
+    const tagged = this.db.fileTags.list(user.id)
+      .map((item) => this.db.fileLibrary.get(item.file_id))
+      .filter((file) => file && file.state === 'published' && this.hasAreaAccess(current, file.area_id));
+    if (tagged.length === 0) throw new Error('No published files are tagged.');
+    const entries = [];
+    for (const file of tagged.slice(0, BATCH_MAX_FILES)) {
+      const full = path.join(this.root, file.storage_key);
+      if (!fs.existsSync(full)) continue;
+      entries.push({ name: file.filename, data: fs.readFileSync(full) });
+    }
+    if (entries.length === 0) throw new Error('Tagged files are no longer available.');
+    const zip = createZip(entries, {
+      entries: BATCH_MAX_FILES, entryBytes: MAX_UPLOAD_BYTES, totalBytes: BATCH_MAX_BYTES,
+    });
+    const token = crypto.randomBytes(32).toString('base64url');
+    const tokenHash = hashToken(token);
+    const staging = path.join(this.quarantineDir, `.batch-${crypto.randomUUID()}.zip`);
+    fs.writeFileSync(staging, zip, { flag: 'wx', mode: 0o600 });
+    const transfer = this.db.transfers.create(user.id, 'file-batch', tokenHash,
+      'NODEHOUSE-BATCH.zip', 'application/zip', zip.length, expiry());
+    fs.renameSync(staging, path.join(this.quarantineDir, `batch-${transfer.id}.zip`));
+    return { token, filename: 'NODEHOUSE-BATCH.zip', count: entries.length, size: zip.length };
+  }
+
+  consumeBatchDownload(token) {
+    const tokenHash = hashToken(token);
+    const row = this.db.transfers.get(tokenHash, 'file-batch');
+    if (!row) return null;
+    const file = path.join(this.quarantineDir, `batch-${row.id}.zip`);
+    if (!fs.existsSync(file)) return null;
+    if (!this.db.transfers.consume(tokenHash, 'file-batch')) return null;
+    return { path: file, filename: row.filename, mime: 'application/zip' };
+  }
 }
 
-module.exports = { FileService, MAX_UPLOAD_BYTES, hashToken };
+module.exports = { FileService, MAX_UPLOAD_BYTES, hashToken, extractDiz };

@@ -30,6 +30,8 @@
 - The main-menu entry for the node lobby now reads "Node Lobby", matching the documentation.
 
 ### Added
+- A status rail above every prompt: node, caller, mail, new messages, menu mode and the clock, never wider than 80 columns.
+- File library transfers: upload into quarantine, operator approval into content-addressed storage, one-use download links, `FILE_ID.DIZ` descriptions, and tag-and-batch ZIP downloads.
 - End-to-end suite (`test/e2e/`) that boots the real server on ephemeral ports and drives the Telnet, WebSocket, HTTP, and admin REST surfaces across the advertised features.
 - Real-browser Playwright suite (`test/browser/`) for the web terminal and the SysOp panel, wired into CI.
 - Shared end-to-end harness (`test/helpers/board.js`) with Telnet and WebSocket clients.

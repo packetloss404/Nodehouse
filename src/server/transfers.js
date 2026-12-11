@@ -67,6 +67,19 @@ function setupTransferRoutes(app, packetService, fileService) {
     }
   });
 
+  router.get('/file/batch/:token', (req, res) => {
+    noStore(res);
+    try {
+      const download = fileService.consumeBatchDownload(req.params.token);
+      if (!download) return res.status(404).send('Transfer expired or already used.');
+      res.set('Content-Type', download.mime);
+      res.set('Content-Disposition', `attachment; filename="${download.filename}"`);
+      return res.sendFile(download.path);
+    } catch {
+      return res.status(400).send('Invalid transfer.');
+    }
+  });
+
   app.use('/transfers', router);
   return router;
 }

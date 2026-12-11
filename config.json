@@ -14,6 +14,7 @@
   "validationGraceDays": 7,
   "timeBank": false,
   "maintenanceHour": 3,
+  "statusRail": true,
   "defaultTheme": "packet",
   "idleTimeout": 300,
   "idleTimeoutPreAuth": 60,
