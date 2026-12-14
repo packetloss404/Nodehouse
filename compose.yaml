@@ -13,7 +13,10 @@ services:
       HOST: 0.0.0.0
       PORT: 8088
       TELNET_PORT: 2323
-      TRUST_PROXY: "1"
+      # Proxy trust is explicit. Set NODEHOUSE_TRUSTED_PROXIES in .env to the
+      # reverse proxy IP address (for example 10.80.13.11), or to "loopback"
+      # when the proxy runs on the same host. TRUST_PROXY=1 is legacy
+      # loopback-only compatibility; hop-count trust is no longer used.
       NODEHOUSE_ALLOWED_ORIGINS: https://bbs.packetloss404.com
       NODEHOUSE_PUBLIC_WEB_URL: https://bbs.packetloss404.com
       NODEHOUSE_PUBLIC_TELNET_HOST: telnet.packetloss404.com
