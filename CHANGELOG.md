@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.3.2 — 2026-12-14
+
+The three structural follow-ups from the 1.3.x reviews.
+
+### Added
+- Persistent status rail pinned on row 25 outside a 24-row scroll region. It is repainted after every screen clear, the region is reset on disconnect, and short terminals suppress it. Browser terminals report their row count; Telnet defaults to 25 rows or NODEHOUSE_TERMINAL_ROWS.
+- NODEHOUSE_TRUSTED_PROXIES for explicit reverse-proxy trust (addresses or loopback). Rate-limit keys use the direct socket address unless the peer is trusted; hop counts are never used. Legacy TRUST_PROXY=1 means loopback only.
+
+### Changed
+- Password hashing and verification run asynchronously with a four-operation concurrency cap, so a login no longer blocks the event loop. Existing stored hashes verify unchanged; startup seeding keeps the synchronous path.
+- The admin login route and password reset await the async variants.
+
+### Security
+- Spoofed X-Forwarded-For headers can no longer reset the admin login rate limit unless the proxy is explicitly trusted.
+- The fixed-window limiter prunes expired entries even when full and enforces a hard entry cap.
 ## 1.3.1 — 2026-12-14
 
 Follow-up hardening and UX pass from the 1.3.0 review. No migration required.
