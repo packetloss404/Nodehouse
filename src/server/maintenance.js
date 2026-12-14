@@ -17,9 +17,15 @@ class Maintenance {
   start() {
     const hour = Number(this.config.maintenanceHour);
     if (!Number.isInteger(hour) || hour < 0 || hour > 23) return;
+    // Poll every minute but remember the day: a tick that lands at 03:00 twice,
+    // or a loop blocked across the hour, must still run exactly once.
     this.timer = setInterval(() => {
       const now = new Date();
-      if (now.getHours() === hour && now.getMinutes() === 0) this.runJob('backup');
+      if (now.getHours() !== hour) return;
+      const today = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
+      if (this.lastRunDay === today) return;
+      this.lastRunDay = today;
+      this.runJob('backup');
     }, 60 * 1000);
     this.timer.unref?.();
   }

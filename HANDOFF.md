@@ -2,7 +2,7 @@
 
 **Prepared:** 2026-07-30; implementation status updated 2026-09-04
 
-**Status:** The local community release is implemented: reader continuity, Daily Call, caller cards/Front Porch, control desk, node pages/telegrams, persistent door leagues, offline packets, and an ANSI gallery. PacketNet federation remains backlog-only and has not been deployed.
+**Status:** The local community release and the 1.3.0 modernization are implemented: reader continuity, Daily Call, caller cards/Front Porch, control desk, node pages/telegrams, persistent door leagues, offline packets, file libraries, an ANSI gallery, a status rail, guest and validation lines, a door lobby, a call ledger and a maintenance window. PacketNet federation remains backlog-only and has not been deployed.
 
 **Scope:** Product direction, historical BBS research, technical architecture, migration guardrails, and a phased implementation plan
 
@@ -259,7 +259,7 @@ The research and exact implementation boundary for this milestone are recorded i
 - `messages` now has stable global/root identity and validated local parents, but still retains username strings and a single local publication per row.
 - `private_mail` has one recipient, one shared read flag, and no durable sent/delivery/thread state.
 - Message-base definitions live in `config.json` rather than the database.
-- File areas are metadata-only; general library upload and download are not implemented. The HTTP transfer path currently serves offline packet files only.
+- File libraries now support quarantine upload, operator approval into content-addressed storage, one-use downloads, `FILE_ID.DIZ` descriptions and tag-and-batch ZIPs. File search and read-only curated collections remain open.
 - The session state machine will become difficult to extend if all new reader, mail, file, and network states stay in one class.
 
 ## Recommended data model
@@ -390,7 +390,7 @@ Likely modules:
 - [x] Add stable thread view and access-scoped message search
 - [x] Add bounded quote/signature/draft services and compact private-by-default profiles
 
-**Current result:** a caller can log in, take a guided Daily Call, scan only subscribed conferences in a chosen order, resume a conference, inspect a thread, search, catch up, mark unread, save a draft, use a compact signature, quote a post, and choose a public or private response. Browsing/resuming drafts and selecting quote ranges remain follow-up work.
+- Browsing/resuming drafts, selectable quote ranges, and the line editor commands are shipped; richer mailbox state (sent, saved, multiple recipients) remains open.
 
 ### Phase 2 — Message and E-Mail foundation
 

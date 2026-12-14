@@ -1,5 +1,49 @@
 # Changelog
 
+## 1.3.0 — 2026-12-13
+
+A modernization and hardening release. No data migration is required; existing
+databases are upgraded in place with additive columns and indexes.
+
+### Fixed
+
+- **Private replies could be published.** A QWK/REP reply marked private carried a status byte and recipient that the importer ignored, so a private reply composed offline was posted publicly. It now becomes local mail, and a private reply with an unknown recipient is rejected rather than posted.
+- **One address could hold every node.** Nodes were allocated before authentication, so a single client could open sockets and sit at the login prompt until all 16 were taken. A shared per-IP pending cap now applies across both transports.
+- **Idle handling used one clock for everyone.** A single 300-second timeout both cut off readers and gave idle sockets five free minutes. Pre-authentication sockets now get a short leash; identified callers get a longer session limit with a 30-second warning.
+- **Gallery art decoded with the wrong code page.** The high-half table was CP850, so box-drawing glyphs rendered as accented letters. It is now CP437, and SAUCE iCE colours render as bright backgrounds.
+- **Long output was silently truncated.** The pager was dead code; messages and bulletins now page at 22 lines with `[C]ontinue [S]top [N]onstop`, and EXPERT/SUPER modes skip it.
+- **Door days reset at UTC midnight.** Daily turns now roll at a configurable local hour, and seasons open and close lazily.
+- **Bulletins and the MOTD cut long lines.** Both now wrap.
+- **A duplicate poll vote reported success.** The second vote now says the caller has already voted.
+- **Page SysOp always claimed nobody was available.** It now reports actual delivery.
+- **Admin mutations reported success for unknown targets.** Reset-password, porch moderation, message and bulletin delete/toggle return 404; the moderation list rejects unknown states.
+- **A moderator could read a restricted conference through the admin API.** Message listing and deletion now honour the account's conference access.
+- **The editor's `/D` was ambiguous.** `/D` saves a draft and `/D n` deleted a line; line deletion is now `/X n`.
+- **File area counts included quarantined uploads.** Only published files are counted.
+- **The web terminal could open two sessions.** Redial reopened xterm and left the previous socket; both are now handled.
+- **The nightly backup resolved the wrong database.** Production uses the legacy database through discovery rules the backup did not apply, so the job would have failed; it now reuses the application's resolver.
+- **Telnet subnegotiations desynchronised input.** A split `SB…SE` wrote its payload into the caller's input line; the parser now keeps state across reads.
+- **ANSI stripping missed OSC and non-SGR CSI**, producing wrong widths for echoed content.
+
+### Added
+
+- Status rail before every prompt: node, caller, mail, new messages, menu mode and the clock, within 80 columns. Disable with `statusRail: false` or `NODEHOUSE_STATUS_RAIL=0`.
+- File library: uploads into quarantine, operator approval into content-addressed storage, one-use download links, `FILE_ID.DIZ` descriptions, and tag-and-batch ZIPs.
+- Scan Desk (`N`), quote picker (`C`), editor commands (`/L /E /I /X /T /?`), draft shelf, guest line, First Call Quest, Caller Log 2.0, Validation Desk, House Calendar, Note to the Next Caller, Door Lobby, Time Bank, maintenance drain with a nightly verified backup, and the call ledger.
+- Indexes for the queries that run on every login and screen (`call_log`, `messages`, `private_mail`, `users.state`).
+- Handler exceptions are logged to the server console instead of only being shown to the caller.
+
+### Changed
+
+- New accounts can be held in a pending state when validation is required; they read immediately and post after approval.
+- The main menu uses the full 80 columns.
+- `npm test` runs with bounded concurrency to stop ephemeral-port collisions.
+
+### Security
+
+- `ws` updated for GHSA-37g9-w4hg-h9qr (unbounded pong responses).
+- Admin message routes now enforce conference access for the acting account.
+
 ## Unreleased
 
 - Renamed the product to **The Nodehouse**, powered by **Nodehouse**, and renamed the repository/package identity to `Nodehouse`/`nodehouse`.

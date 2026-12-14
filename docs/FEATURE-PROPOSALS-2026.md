@@ -1,3 +1,5 @@
+> **Status (2026-12-13):** all twenty proposals have shipped in 1.3.0, several partially. Where this document says a defect exists in the code, treat it as the historical justification for the fix rather than a current statement. Part 2 records the proposal, not the final implementation.
+
 # 1990s BBS research and 2026 feature proposals
 
 Ten parallel research teams covered the 1990s BBS landscape in November 2026.

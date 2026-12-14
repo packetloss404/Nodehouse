@@ -43,7 +43,8 @@ The [traditional BBS research and loop design](docs/TRADITIONAL-BBS-RESEARCH.md)
 - **Packet Briefcase & QWK/REP** — One-time, expiring browser transfers export readable offline packets and import bounded replies; ZIP traversal, expansion, replay, conference access, and reply-parent checks guard the boundary
 - **SysOp Control Desk** — Role-separated moderator/SysOp permissions, profile and porch review, moderation queue, bounded audit history, MOTD/bulletin/user/message controls, node monitoring, and a token-authenticated dashboard
 - **File Libraries** - 4 areas for utilities, text files, caller uploads, and ANSI art, with uploads that wait in quarantine for approval, one-use download links, `FILE_ID.DIZ` descriptions, and tag-and-batch ZIPs
-- **Persistent Storage** — SQLite (better-sqlite3, WAL mode, 28 tables) with scrypt-hashed passwords and call logging
+- **Persistent Storage** — SQLite (better-sqlite3, WAL mode, 30 tables) with scrypt-hashed passwords and call logging
+- **Caller Comforts** - a status rail above every prompt, a read-only `GUEST` line, a First Call orientation quest, caller-card birthdays and call anniversaries, a note handed to the next caller, a door lobby with turns and rank, and an opt-in time bank
 - **Deployment Guardrails** — Docker- and Railway-aware HTTP/Telnet ports, database health checks, secure production bootstrap, bounded login/registration/admin attempts, origin-checked WebSockets, CI, and end-to-end listener smoke tests
 
 ## Roadmap Summary
@@ -51,7 +52,7 @@ The [traditional BBS research and loop design](docs/TRADITIONAL-BBS-RESEARCH.md)
 1. **Traditional caller shell — shipped in 1.2.0** — reliable unread newscan, last-call summary, Last Callers, menu modes, conventional labels, public/private reply split, and idempotent disconnect cleanup
 2. **Community and reader release — implemented** — personal newscan, thread/search controls, Daily Call, caller cards, Front Porch, control desk, node paging/telegrams, persistent doors, offline packets, and ANSI gallery
 3. **File-library completion — next** — safe uploads/downloads, search, extended descriptions, batch downloads, and upload quarantine
-4. **Local message/mail depth — planned** — expose draft/signature/quote services throughout the terminal editor, add richer mailbox state, and move area charters into the database
+4. **Local message/mail depth - planned** - richer mailbox state (sent, saved, multiple recipients) and area charters stored in the database (drafts, signatures, quote ranges and editor commands are shipped)
 5. **PacketNet lab and adapters — backlog only** — signed node identities, scheduled mail runs, trusted hub fan-out, retries, deduplication, authenticated NNTP, and optional FTN/FidoNet support
 
 See [HANDOFF.md](HANDOFF.md) for acceptance criteria and protocol references.
@@ -163,7 +164,7 @@ The main menu provides access to all BBS functions:
 │ Telnet :2323 │────▶│                                      │
 └─────────────┘     │   BBSSession (State Machine)         │
                     │                                      │
-┌─────────────┐     │   ~40 states: login, menus, messages,│──▶ SQLite DB
+┌─────────────┐     │   66 states: login, menus, messages,│──▶ SQLite DB
 │ Browser :8088│────▶│   mail, polls, chat, doors, admin... │
 │  (WebSocket) │     │                                      │
 └─────────────┘     └──────────────────────────────────────┘
@@ -186,7 +187,7 @@ Both Telnet and WebSocket connections construct the same `BBSSession` over a tin
 | 4 | AI Workflows | Discuss agents, prompts, context files, and tools | All users |
 | 5 | SysOp Corner | System administration discussion | SysOp only |
 
-Messages support stable root/thread identity, validated same-conference replies, thread inspection, literal full-text-style search, per-user read tracking via the authoritative `message_read` join table, personal scan subscriptions/order, catch-up, mark-unread, access-level gating, and writing with `/S` to save and `/A` to abort. Draft, signature, and selected-quote services are bounded and durable; their complete interactive editor workflow remains future UI work.
+Messages support stable root/thread identity, validated same-conference replies, thread inspection, literal full-text-style search, per-user read tracking via the authoritative `message_read` join table, personal scan subscriptions/order, catch-up, mark-unread, access-level gating, and writing with `/S` to save and `/A` to abort. Drafts, signatures, selected-quote ranges, and the editor commands `/L`, `/E`, `/I`, `/X`, `/T` and `/?` are available from the terminal, and saved drafts can be resumed from the draft shelf.
 
 The message menu renders section headings from `config.json`. General Discussion and Show & Tell form the Main Board; Vibe Coding and AI Workflows form Vibe Community; SysOp Corner remains a restricted System conference. Numeric IDs are intentionally stable so existing posts do not need a data migration.
 
@@ -242,7 +243,7 @@ An interactive voting subsystem (`polls`, `poll_options`, `poll_votes` tables):
 
 Prompt Quest, Token Tycoon, and Stack Overflow sit in the general arcade. Vibe Wars and Dungeon of the Vibe Lords retain their names as part of the Vibe corner's personality.
 
-Doors launch only from a trusted first-party registry. Vibe Wars, Prompt Quest, Token Tycoon, and Stack Overflow now save bounded state between calls; all five doors participate in daily launch allowances and completed-run league tables. The database also has season records for future scheduled competitions.
+Doors launch only from a trusted first-party registry. Vibe Wars, Prompt Quest, Token Tycoon, and Stack Overflow now save bounded state between calls; all five doors participate in daily launch allowances and completed-run league tables. Seasons open and close automatically, and completed runs roll into the league tables.
 
 ### 🚀 Vibe Wars
 *Inspired by TradeWars 2002*
@@ -427,3 +428,5 @@ MIT
 ---
 
 *Built by [packetloss404](https://github.com/packetloss404). Dial in. Drop a packet. Stay awhile.*
+
+Engineering case study: [docs/CASE-STUDY.md](docs/CASE-STUDY.md).

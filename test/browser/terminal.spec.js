@@ -85,6 +85,23 @@ test('a caller can dial in, log in, navigate, and log off in the browser', async
   await expect(page.locator('#redial')).toBeVisible();
 });
 
+test('redial reconnects after NO CARRIER without opening a second session', async ({ page }) => {
+  await openTerminal(page, board.baseUrl);
+  await terminalLogin(page, 'SysOp', board.sysopPassword);
+
+  // Deliberate logoff drops the carrier.
+  await typeLine(page, 'G');
+  await waitForTerminalText(page, /Thanks for calling The Nodehouse/);
+  await expect(page.locator('#status')).toHaveText('NO CARRIER', { timeout: 20000 });
+  await expect(page.locator('#redial')).toBeVisible();
+
+  // Redial returns to a fresh login prompt on the same terminal.
+  await page.locator('#redial').click();
+  await expect(page.locator('#status')).toHaveText('Connected', { timeout: 20000 });
+  await waitForTerminalText(page, /Username: /);
+  await expect(page.locator('#redial')).toBeHidden();
+});
+
 test('the browser transport and the telnet transport share one session engine', async ({ page }) => {
   await openTerminal(page, board.baseUrl);
   await terminalLogin(page, 'SysOp', board.sysopPassword);

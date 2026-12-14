@@ -604,6 +604,15 @@ function init() {
     );
     CREATE INDEX IF NOT EXISTS idx_file_transfers_expiry
       ON file_transfers(expires_at, consumed_at);
+
+    -- Indexes for the queries that run on every login, screen and keystroke.
+    CREATE INDEX IF NOT EXISTS idx_call_log_login_time ON call_log(login_time DESC);
+    CREATE INDEX IF NOT EXISTS idx_messages_base_created ON messages(base_id, created_at, id);
+    CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(base_id, root_id, created_at, id);
+    -- The unread query compares to_user with COLLATE NOCASE, so the index must
+    -- carry the same collation or SQLite cannot search it.
+    CREATE INDEX IF NOT EXISTS idx_private_mail_unread ON private_mail(to_user COLLATE NOCASE, read);
+    CREATE INDEX IF NOT EXISTS idx_users_state ON users(state);
   `);
 
   // These caller-card fields arrived after the initial profile migration.
@@ -915,7 +924,17 @@ const users = {
   },
 
   delete(id) {
-    db.prepare('DELETE FROM users WHERE id = ?').run(id);
+    // Several tables reference users without ON DELETE CASCADE; clear the
+    // caller's own state first so deleting an engaged account cannot fail.
+    return db.transaction(() => {
+      for (const table of ['message_read', 'poll_votes', 'reader_subscriptions',
+        'reader_preferences', 'message_drafts', 'user_profiles', 'file_tags',
+        'dungeon_players', 'dungeon_history', 'next_caller_notes', 'door_saves',
+        'door_usage', 'door_runs']) {
+        db.prepare(`DELETE FROM ${table} WHERE user_id = ?`).run(id);
+      }
+      return db.prepare('DELETE FROM users WHERE id = ?').run(id).changes;
+    })();
   },
 
   resetPassword(id, newPassword) {
@@ -934,6 +953,16 @@ const users = {
 const messages = {
   getByBase(baseId) {
     return db.prepare('SELECT * FROM messages WHERE base_id = ? ORDER BY created_at ASC').all(baseId);
+  },
+
+  // The newest N messages of a conference, for a list screen. Ordered newest
+  // first so SQLite can use (base_id, created_at, id) and stop early.
+  getRecentByBase(baseId, limit = 200) {
+    return db.prepare(`
+      SELECT id, base_id, from_user, to_user, subject, created_at, reply_to, root_id
+      FROM messages WHERE base_id = ?
+      ORDER BY created_at DESC, id DESC LIMIT ?
+    `).all(baseId, Math.max(1, Math.min(Number(limit) || 200, 500)));
   },
 
   getById(id) {
@@ -1006,13 +1035,16 @@ const messages = {
   countUnreadByBases(baseIds, userId) {
     if (!Array.isArray(baseIds) || baseIds.length === 0) return 0;
     const placeholders = baseIds.map(() => '?').join(', ');
-    return db.prepare(`
-      SELECT COUNT(*) AS count FROM messages m
-      WHERE m.base_id IN (${placeholders}) AND NOT EXISTS (
-        SELECT 1 FROM message_read mr
-        WHERE mr.user_id = ? AND mr.message_id = m.id
-      )
-    `).get(...baseIds, userId).count;
+    // Total minus the caller's own read rows. The equivalent NOT EXISTS form
+    // scans every message for every prompt; this touches only read state.
+    const row = db.prepare(`
+      SELECT
+        (SELECT COUNT(*) FROM messages WHERE base_id IN (${placeholders})) -
+        (SELECT COUNT(*) FROM message_read mr
+           JOIN messages m ON m.id = mr.message_id
+          WHERE mr.user_id = ? AND m.base_id IN (${placeholders})) AS count
+    `).get(...baseIds, userId, ...baseIds);
+    return Math.max(0, row.count);
   },
 
   markRead(messageId, userId) {

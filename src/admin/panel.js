@@ -182,13 +182,27 @@ function setupAdminPanel(app, nodeManager, config, services = {}) {
   });
 
   // ─── Messages ───
+  // A moderator may browse and moderate the conferences they can actually
+  // reach; only the SysOp sees the restricted SysOp Corner.
+  const accessibleBaseIds = (actor) => config.messageBases
+    .filter((base) => base.accessLevel <= actor.accessLevel)
+    .map((base) => base.id);
+
   app.get('/admin/api/messages/:baseId', requireAuth, (req, res) => {
-    res.json(db.messages.getByBase(parseInt(req.params.baseId)));
+    const baseId = parseInt(req.params.baseId);
+    if (!accessibleBaseIds(req.adminActor).includes(baseId)) {
+      return res.status(403).json({ error: 'Conference is not available to this account' });
+    }
+    res.json(db.messages.getByBase(baseId));
   });
 
   app.delete('/admin/api/messages/:id', requireAuth, (req, res) => {
-    const removed = db.messages.delete(parseInt(req.params.id));
-    if (!removed) return res.status(404).json({ error: 'Message not found' });
+    const message = db.messages.getById(parseInt(req.params.id));
+    if (!message) return res.status(404).json({ error: 'Message not found' });
+    if (!accessibleBaseIds(req.adminActor).includes(Number(message.base_id))) {
+      return res.status(403).json({ error: 'Conference is not available to this account' });
+    }
+    db.messages.delete(message.id);
     community.recordAudit(req.adminActor, 'message.delete', 'message', req.params.id);
     res.json({ ok: true });
   });

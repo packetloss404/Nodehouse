@@ -8,7 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const { readZip, createZip } = require('../packets/archive');
 const { decodeCp437 } = require('./ansi-gallery');
-const { canWrite, canAccessFileArea } = require('../core/caller-access');
+const { canWrite, canBrowse, canAccessFileArea } = require('../core/caller-access');
 
 const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
 const TRANSFER_TTL_MS = 30 * 60 * 1000;
@@ -86,6 +86,10 @@ class FileService {
     this.db.transfers.create(user.id, purpose, hashToken(token), safeName,
       'application/octet-stream', MAX_UPLOAD_BYTES, expiry());
     return { token, filename: safeName, maxBytes: MAX_UPLOAD_BYTES, areaId: Number(areaId) };
+  }
+
+  hasPendingUpload(token, areaId) {
+    return Boolean(this.db.transfers.get(hashToken(token), `file-upload:${Number(areaId)}`));
   }
 
   consumeUpload(token, areaId, content) {
@@ -194,10 +198,35 @@ class FileService {
     const tokenHash = hashToken(token);
     const row = this.db.transfers.get(tokenHash, 'file-batch');
     if (!row) return null;
+    // Access is rechecked at download time, like the single-file path.
+    const user = this.db.users.getById(row.user_id);
+    if (!user || !canWrite(user) || !canBrowse(user, this.config)) return null;
     const file = path.join(this.quarantineDir, `batch-${row.id}.zip`);
     if (!fs.existsSync(file)) return null;
     if (!this.db.transfers.consume(tokenHash, 'file-batch')) return null;
-    return { path: file, filename: row.filename, mime: 'application/zip' };
+    return {
+      path: file,
+      filename: row.filename,
+      mime: 'application/zip',
+      complete: () => fs.rmSync(file, { force: true }),
+    };
+  }
+
+  // Remove expired batch archives and stale quarantined uploads.
+  cleanup() {
+    const cutoff = Date.now() - (48 * 60 * 60 * 1000);
+    let removed = 0;
+    for (const name of fs.readdirSync(this.quarantineDir)) {
+      const full = path.join(this.quarantineDir, name);
+      try {
+        const stat = fs.statSync(full);
+        if (stat.mtimeMs < cutoff && (name.startsWith('batch-') || name.startsWith('.batch-'))) {
+          fs.rmSync(full, { force: true });
+          removed += 1;
+        }
+      } catch { /* raced with another cleanup */ }
+    }
+    return removed;
   }
 }
 

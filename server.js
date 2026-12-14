@@ -52,6 +52,8 @@ const maintenance = new Maintenance({ config, nodeManager });
 maintenance.start();
 const packetCleanupInterval = setInterval(() => packetService.cleanup(), 5 * 60 * 1000);
 packetCleanupInterval.unref();
+const fileCleanupInterval = setInterval(() => fileService.cleanup(), 30 * 60 * 1000);
+fileCleanupInterval.unref();
 const startTime = Date.now();
 
 // ─── Express app (serves web terminal + admin panel) ────
@@ -141,6 +143,7 @@ function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
   clearInterval(packetCleanupInterval);
+  clearInterval(fileCleanupInterval);
   maintenance.stop();
   console.log(`\n  Shutting down ${config.bbsName}...`);
 

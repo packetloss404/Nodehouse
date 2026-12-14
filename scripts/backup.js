@@ -11,10 +11,12 @@ const Database = require('better-sqlite3');
 const PROJECT_ROOT = path.join(__dirname, '..');
 const KEEP = 7;
 
+// The backup must target the database the app actually opened: production uses
+// the legacy packetbbs.db through the same discovery rules, so reuse them
+// rather than guessing a filename.
 function resolveDbPath(explicit) {
   if (explicit) return path.resolve(PROJECT_ROOT, explicit);
-  if (process.env.NODEHOUSE_DB_PATH) return path.resolve(PROJECT_ROOT, process.env.NODEHOUSE_DB_PATH);
-  return path.join(PROJECT_ROOT, 'data', 'nodehouse.db');
+  return require('../src/core/database').resolveDatabasePath();
 }
 
 function resolveBackupDir(explicit) {

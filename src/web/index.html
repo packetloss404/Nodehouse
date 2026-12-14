@@ -361,9 +361,13 @@
 
       dialinEl.hidden = true;
       containerEl.hidden = false;
-      term.open(container);
-      opened = true;
+      // xterm may only be opened once; a redial reuses the same terminal.
+      if (!opened) {
+        term.open(container);
+        opened = true;
+      }
       fitTerminal();
+      term.reset();
       term.write('\x1b[2mCONNECT 2400 — The Nodehouse\x1b[0m\r\n\r\n');
       statusEl.textContent = 'Carrier established';
       statusEl.className = 'connected';
@@ -377,6 +381,13 @@
     redialBtn.addEventListener('click', dialIn);
 
     function connect() {
+      // Drop any previous socket so a redial cannot leave two sessions open.
+      if (ws && ws.readyState <= WebSocket.OPEN) {
+        ws.onclose = null;
+        ws.onerror = null;
+        ws.onmessage = null;
+        try { ws.close(); } catch { /* already closing */ }
+      }
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
       ws = new WebSocket(proto + '//' + location.host + '/ws');
 
