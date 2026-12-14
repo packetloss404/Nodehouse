@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.4 — 2026-12-14
+
+### Changed
+- Documentation only: reconciled BACKLOG and the case study with the 1.3.2/1.3.3 changes (row-25 rail, async auth, trusted proxies) and recorded the deferred structural refactors.
+
 ## 1.3.3 — 2026-12-14
 
 ### Fixed

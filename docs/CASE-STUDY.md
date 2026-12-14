@@ -161,8 +161,8 @@ with structural ones and made the release unreviewable.
   and a browser resize does not renegotiate the reported row count until the
   next redial.
 - The main menu is the only screen using the full 80 columns.
-- Scrypt verification is synchronous, so authentication blocks the event loop;
-  a bounded worker or async path is required before hostile load matters.
+- Scrypt verification is asynchronous with a four-operation cap; startup seeding
+  keeps the synchronous path.
 - The transport servers still duplicate their session wiring.
 - Session, data layer and SPA remain large single files.
 

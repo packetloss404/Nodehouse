@@ -38,12 +38,12 @@ PacketNet is feature 10 in the Nodehouse roadmap. It is intentionally backlog-on
 _Findings from a 2026-07-17 code audit, preserved for later._
 
 ### Later / deferred
-- **[medium/M]** Complete the interactive editor around the shipped reader services
-  - Subscriptions, scan order, high-water metadata, catch-up, mark-unread, stable threads, search, and remembered conference now ship. The terminal can save drafts, append compact signatures, and quote follow-ups; add draft browsing/resume and selectable quote ranges.
+- **[low/M]** Reader follow-ups
+  - Subscriptions, scan order, catch-up, mark-unread, threads, search, drafts with a resume shelf, quote ranges and editor commands all ship. Remaining: pagination for lists longer than one screen, and richer mailbox state (sent, saved, multiple recipients).
 - **[low/L]** File libraries are list-only — `handleFileList` returns to the library selector, with no upload/download transfer
   - Superseded: uploads now quarantine, the SysOp approves them, and downloads use one-use links with `FILE_ID.DIZ` descriptions and tag-and-batch ZIPs. Remaining polish is a per-file description editor and CD-ROM-style read-only collections.
 - **[low/M]** Extend end-to-end coverage
-  - The suite now drives the real server end to end: the Telnet and WebSocket transports, reader/newscan, mail and live new-mail push, polls, the Front Porch and caller cards, the Node Lobby, all five doors, offline packets over HTTP, the admin REST API, deployment guardrails, multi-node broadcasts, and a real-browser Playwright pass over the web terminal and SysOp panel. Remaining targets: long multi-user soak runs, the interactive editor UX, and file-library transfer once it exists.
+  - The suite now drives the real server end to end: the Telnet and WebSocket transports, reader/newscan, mail and live new-mail push, polls, the Front Porch and caller cards, the Node Lobby, all five doors, offline packets over HTTP, the admin REST API, deployment guardrails, multi-node broadcasts, and a real-browser Playwright pass over the web terminal and SysOp panel. Remaining targets: long multi-user soak runs and a hostile-input soak test.
 - **[low/S]** QWK compatibility gaps
   - `DOOR.ID` declares `CONTROLTYPE` without the `CONTROLNAME` the QWK spec requires alongside it, and `importRep` does not verify the packet `BBSID` (Nodehouse's own export writes none). `CONTROL.DAT` now carries the spec's total-message and conference-count lines. The remaining deviations are interop-only and do not affect Nodehouse's own QWK/REP round trip.
 - **[low/M]** Per-listener rate limits are independent
@@ -51,5 +51,17 @@ _Findings from a 2026-07-17 code audit, preserved for later._
 - **[low/S]** "Callers since last call" uses second-resolution timestamps
   - The count compares `login_time` at one-second resolution, so a caller who logs in within the same wall-clock second as the caller's previous call is not counted. Exact enough for a social summary; a higher-resolution or id-based cursor would make it precise.
 
-### Known limitations (deliberate — not planned)
+### Structural refactors scoped in the 1.3.0 review (deferred, not dismissed)
+- **[medium/M]** Extract one session host for Telnet and WebSocket so limiter constants and idle wiring cannot drift.
+- **[medium/L]** Replace the 62-case dispatch in `src/core/bbs.js` with a declarative state table shared by prompts and read-only input rules.
+- **[medium/L]** Split `src/core/database.js` into repositories over an injected connection; remove `config.json` from the data layer and cache prepared statements.
+- **[medium/M]** Unify message and mail compose flows; the mail editor still lacks `/L /E /I /X /T` and drafts.
+- **[low/M]** File libraries: garbage-collect orphaned quarantine blobs left by crashes.
+
+### Resolved in 1.3.2 and 1.3.3
+- Persistent row-25 status rail with a 24-row scroll region, browser-reported rows, and suppression on short terminals.
+- Asynchronous scrypt verification with a concurrency cap; pipelined login input is buffered rather than dropped.
+- Explicit `NODEHOUSE_TRUSTED_PROXIES` replaces hop-count proxy trust; the rate-limit map is hard-capped.
+
+### Known limitations (deliberate - not planned)
 - /admin static HTML served without requireAuth; only /admin/api/* routes gated
