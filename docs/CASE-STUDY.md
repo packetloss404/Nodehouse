@@ -147,8 +147,6 @@ with structural ones and made the release unreviewable.
   80 columns.
 - Scrypt verification is synchronous, so authentication blocks the event loop;
   a bounded worker or async path is required before hostile load matters.
-- Proxy trust is expressed as a hop count, which makes rate-limit keys
-  spoofable if the service is exposed without an appending proxy.
 - The transport servers still duplicate their session wiring.
 - Session, data layer and SPA remain large single files.
 

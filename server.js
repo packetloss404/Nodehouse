@@ -19,8 +19,10 @@ const { PacketService } = require('./src/services/packet-service');
 const { FileService } = require('./src/services/file-service');
 const { setupTransferRoutes } = require('./src/server/transfers');
 const { Maintenance } = require('./src/server/maintenance');const { resolveRuntimeConfig } = require('./src/server/runtime-config');
+const { normalizeAddress, resolveTrustedProxies } = require('./src/server/guardrails');
 
 const runtime = resolveRuntimeConfig(config);
+const trustedProxies = resolveTrustedProxies(process.env);
 
 // Ensure data directory exists
 const dataDir = path.join(__dirname, 'data');
@@ -59,7 +61,9 @@ const startTime = Date.now();
 // ─── Express app (serves web terminal + admin panel) ────
 const app = express();
 app.disable('x-powered-by');
-if (runtime.trustProxy) app.set('trust proxy', 1);
+if (runtime.trustProxy) {
+  app.set('trust proxy', (address) => trustedProxies.has(normalizeAddress(address)));
+}
 app.use((req, res, next) => {
   res.set('X-Content-Type-Options', 'nosniff');
   res.set('X-Frame-Options', 'DENY');

@@ -1,3 +1,5 @@
+const { resolveTrustedProxies } = require('./guardrails');
+
 function parsePort(value, fallback, name) {
   const candidate = value === undefined || value === null || value === '' ? fallback : value;
   const port = Number(candidate);
@@ -21,7 +23,7 @@ function resolveRuntimeConfig(config, env = process.env) {
       'Telnet port',
     ),
     production: isProductionEnvironment(env),
-    trustProxy: env.TRUST_PROXY === '1' || Boolean(env.RAILWAY_ENVIRONMENT_NAME || env.RAILWAY_PROJECT_ID),
+    trustProxy: resolveTrustedProxies(env).size > 0,
   };
   if (resolved.webPort === resolved.telnetPort) {
     throw new Error('HTTP and Telnet ports must be different.');
@@ -33,4 +35,5 @@ module.exports = {
   isProductionEnvironment,
   parsePort,
   resolveRuntimeConfig,
+  resolveTrustedProxies,
 };

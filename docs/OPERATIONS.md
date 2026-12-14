@@ -10,6 +10,16 @@ Create `.env` from `.env.example`, set `NODE_ENV=production`, and supply a uniqu
 
 Leave `NODEHOUSE_DB_PATH` unset when upgrading an existing Docker installation so startup can discover and continue using `data/packetbbs.db` or `data/vibebbs.db`. New installations default to `data/nodehouse.db`.
 
+Proxy trust is explicit. Set `NODEHOUSE_TRUSTED_PROXIES` in `.env` to the comma-separated IP address(es) of the reverse proxy that connects to port `8088`, or to `loopback` when Caddy runs on the same host as the container. Nodehouse honors `X-Forwarded-For` only when the immediate socket address is trusted, so an untrusted client cannot spoof its IP to reset the login rate limit. The legacy `TRUST_PROXY=1` setting now means loopback-only compatibility and no longer trusts an arbitrary hop count; do not use it when the proxy is on another host.
+
+```text
+# Docker host whose local Caddy proxies to the container:
+NODEHOUSE_TRUSTED_PROXIES=loopback
+
+# Separate Caddy edge host forwarding to the Nodehouse host (current VPS):
+NODEHOUSE_TRUSTED_PROXIES=10.80.13.11
+```
+
 ```bash
 docker compose up -d --build
 docker compose ps
@@ -20,12 +30,19 @@ Before an upgrade, use SQLite's online backup API or stop the container before c
 
 ## VPS service contract (current production)
 
-Production runs on a self-hosted VPS host rather than a managed platform. The live board is `https://bbs.packetloss404.com`, terminated by Caddy on the edge host and reverse-proxied to the Nodehouse container's port `8088`; raw Telnet is published directly on TCP `23`.
+Production runs on a self-hosted VPS host rather than a managed platform. The live board is `https://bbs.packetloss404.com`, terminated by Caddy on the edge host at `10.80.13.11`, which reverse-proxies to the Nodehouse container on `10.80.12.12:8088`; raw Telnet is published directly on TCP `23`.
 
 - Application checkout: `/opt/stacks/packetbbs` (a Git clone of this repository on branch `main`).
 - Runtime: the `nodehouse:local` image built by the committed `compose.yaml`; one container named `nodehouse`, one replica.
 - Persistent state: `/opt/stacks/packetbbs/data` (SQLite) and `/opt/stacks/packetbbs/files` (file library).
 - Secrets: `/opt/stacks/packetbbs/.env` (untracked; never overwritten by a pull).
+- Trusted proxy: `/opt/stacks/packetbbs/.env` must contain the exact setting below so the app trusts the Caddy edge's socket address and honours its forwarded client IP:
+
+  ```text
+  NODEHOUSE_TRUSTED_PROXIES=10.80.13.11
+  ```
+
+  Remove any legacy `TRUST_PROXY=1` from the VPS `.env`; it only trusts loopback and would ignore Caddy's forwarded client address. If Caddy is ever run locally on the same host as Nodehouse instead of on the `10.80.13.11` edge, set `NODEHOUSE_TRUSTED_PROXIES=loopback` instead.
 
 Release procedure (run over SSH on the VPS host):
 
@@ -69,6 +86,7 @@ NODEHOUSE_ALLOWED_ORIGINS=https://bbs.example.com
 NODEHOUSE_PUBLIC_WEB_URL=https://bbs.example.com
 NODEHOUSE_PUBLIC_TELNET_HOST=bbs.example.com
 NODEHOUSE_PUBLIC_TELNET_PORT=<Railway TCP proxy port>
+NODEHOUSE_TRUSTED_PROXIES=<explicit proxy IP address(es), or loopback>
 ```
 
 Do not set `PORT` on Railway unless deliberately overriding its provided HTTP port.
@@ -147,6 +165,7 @@ Recovery procedure:
 - New caller and admin-reset passwords require at least eight characters.
 - Telnet is plaintext by design. Do not reuse a Nodehouse password on any other service.
 - Browser WebSockets accept same-origin requests plus explicit `NODEHOUSE_ALLOWED_ORIGINS` entries.
+- Reverse proxy trust is explicit via `NODEHOUSE_TRUSTED_PROXIES` (proxy IPs or `loopback`); `X-Forwarded-For` from any other socket is ignored, so login rate limits cannot be reset by spoofing headers.
 - Login, registration, connection, request-size, and terminal-input limits are process-local safeguards, and the Telnet and WebSocket listeners each carry their own budget rather than sharing one. Put an internet-facing reverse proxy or platform protection in front of HTTP for broader abuse control.
 
 ## Rollback

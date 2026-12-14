@@ -109,7 +109,7 @@ docker compose ps
 docker compose logs --tail=100 nodehouse
 ```
 
-Put an HTTP reverse proxy in front of `8088`; WebSocket upgrades use the same endpoint. Raw Telnet must be forwarded directly as TCP and is intentionally plaintext.
+Put an HTTP reverse proxy in front of `8088`; WebSocket upgrades use the same endpoint. Raw Telnet must be forwarded directly as TCP and is intentionally plaintext. Set `NODEHOUSE_TRUSTED_PROXIES` to the proxy's IP address (or `loopback` when the proxy shares the host) so forwarded client addresses are trusted only from that proxy.
 
 ## Testing
 
