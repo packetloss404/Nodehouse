@@ -34,12 +34,17 @@ test('the dial-in screen is a deliberate step before any session exists', async 
   // The landing screen is the front door; no terminal and no session yet.
   await expect(page.locator('#dialin')).toBeVisible();
   await expect(page.locator('#dialinBtn')).toHaveText(/dial in/i);
+  await expect(page.getByRole('button', { name: /dial in/i })).toBeEnabled();
+  await expect(page.locator('#dialinHint')).toHaveText(/or type GUEST to look around/i);
   await expect(page.locator('#terminal-container')).toBeHidden();
   await expect(page.locator('#status')).toHaveText('Off hook');
 
   await page.locator('#dialinBtn').click();
 
-  await expect(page.locator('#status')).toHaveText('Connected', { timeout: 20000 });
+  await expect(page.locator('#status')).toHaveText(
+    'Connected — type GUEST to browse, NEW to register',
+    { timeout: 20000 },
+  );
   await expect(page.locator('#dialin')).toBeHidden();
   await expect(page.locator('#terminal-container')).toBeVisible();
   await expect(page.locator('#terminal .xterm')).toBeVisible();
@@ -95,11 +100,17 @@ test('redial reconnects after NO CARRIER without opening a second session', asyn
   await expect(page.locator('#status')).toHaveText('NO CARRIER', { timeout: 20000 });
   await expect(page.locator('#redial')).toBeVisible();
 
-  // Redial returns to a fresh login prompt on the same terminal.
+  // Redial returns to a fresh login prompt on the same terminal, focused.
   await page.locator('#redial').click();
-  await expect(page.locator('#status')).toHaveText('Connected', { timeout: 20000 });
+  await expect(page.locator('#status')).toHaveText(/^Connected/, { timeout: 20000 });
   await waitForTerminalText(page, /Username: /);
   await expect(page.locator('#redial')).toBeHidden();
+  await expect.poll(
+    () => page.evaluate(() => Boolean(document.activeElement?.classList.contains('xterm-helper-textarea'))),
+  ).toBe(true);
+  await page.keyboard.type('GUEST', { delay: 5 });
+  await page.keyboard.press('Enter');
+  await waitForTerminalText(page, /Password: /);
 });
 
 test('the browser transport and the telnet transport share one session engine', async ({ page }) => {
@@ -110,4 +121,50 @@ test('the browser transport and the telnet transport share one session engine', 
   await typeLine(page, 'W');
   await waitForTerminalText(page, /Who's Online/i);
   expect(await readTerminal(page)).toMatch(/SysOp/);
+});
+
+test('dialing in focuses the terminal so typing reaches the board without clicking', async ({ page }) => {
+  await page.goto(board.baseUrl + '/');
+  await page.getByRole('button', { name: /dial in/i }).click();
+  await expect(page.locator('#status')).toHaveText(/^Connected/, { timeout: 20000 });
+  await waitForTerminalText(page, /Username: /);
+
+  // The terminal exposes an accessible name and holds keyboard focus.
+  const terminal = page.getByRole('application', {
+    name: 'The Nodehouse terminal. Type GUEST to browse, NEW to register.',
+  });
+  await expect(terminal).toBeVisible();
+  await expect(page.locator('.xterm-helper-textarea')).toHaveAttribute(
+    'aria-label',
+    'The Nodehouse terminal. Type GUEST to browse, NEW to register.',
+  );
+  await expect.poll(
+    () => page.evaluate(() => Boolean(document.activeElement?.classList.contains('xterm-helper-textarea'))),
+  ).toBe(true);
+
+  // No click on the terminal: keyboard input goes straight to the server.
+  await page.keyboard.type('GUEST', { delay: 5 });
+  await page.keyboard.press('Enter');
+  await waitForTerminalText(page, /Password: /);
+  expect(await readTerminal(page)).toMatch(/Username: /);
+});
+
+test('narrow viewports fit 80 columns or show the rotate notice', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openTerminal(page, board.baseUrl);
+  await waitForTerminalText(page, /Username: /);
+
+  const metrics = await page.evaluate(() => ({
+    cols: term.cols,
+    fontSize: term.options.fontSize,
+    noticeVisible: !document.getElementById('rotateNotice').hidden,
+  }));
+  if (metrics.cols < 80) {
+    expect(metrics.fontSize).toBe(8);
+    expect(metrics.noticeVisible).toBe(true);
+    await expect(page.locator('#rotateNotice')).toHaveText('Rotate to landscape — this board needs 80 columns');
+  } else {
+    expect(metrics.fontSize).toBeGreaterThanOrEqual(8);
+    expect(metrics.noticeVisible).toBe(false);
+  }
 });
