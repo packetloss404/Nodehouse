@@ -174,6 +174,8 @@ class BBSSession {
     // Set while an async password check or account creation is in flight; any
     // further input for this session is discarded until it resolves.
     this.pendingLogin = false;
+    // Bytes that arrived while password verification was in flight.
+    this.pendingInput = [];
     // Telnet byte-stream parser state, kept across reads.
     this.telnetState = 'data';
     // Idle accounting: the limit depends on whether the caller has identified.
@@ -279,6 +281,19 @@ class BBSSession {
 
   // Called just before every prompt. The leading/trailing CRLF keep the rail
   // on its own line when a client or test flattens escape sequences.
+  // Replays input that arrived while an async login step was pending, one
+  // chunk at a time, so scripted clients that pipeline lines still work.
+  flushPendingInput() {
+    if (this.pendingLogin || this.pendingInput.length === 0 || this.sessionEnded) return;
+    const queued = this.pendingInput;
+    this.pendingInput = [];
+    for (const chunk of queued) {
+      if (this.sessionEnded) return;
+      this.handleData(chunk);
+      if (this.pendingLogin) break;
+    }
+  }
+
   drawRail() {
     const status = this.railStatus();
     if (!status || this.drawingRail) return false;
@@ -743,6 +758,7 @@ class BBSSession {
     this.pendingLogin = true;
     return db.users.authenticateAsync(attempted, input).then((user) => {
       this.pendingLogin = false;
+      queueMicrotask(() => this.flushPendingInput());
       if (this.sessionEnded) return;
       if (!canBrowse(user, config)) {
         this.loginAttempts += 1;
@@ -762,6 +778,7 @@ class BBSSession {
       this.loginUser(user);
     }, (error) => {
       this.pendingLogin = false;
+      queueMicrotask(() => this.flushPendingInput());
       throw error;
     });
   }
@@ -824,6 +841,7 @@ class BBSSession {
     return db.users.createAsync(this.stateData.newUsername, this.stateData.newPassword, input || '')
       .then((user) => {
         this.pendingLogin = false;
+      queueMicrotask(() => this.flushPendingInput());
         if (this.sessionEnded) return;
         if (config.requireValidation === true || process.env.NODEHOUSE_REQUIRE_VALIDATION === '1') {
           db.users.setState(user.id, 'pending');
@@ -832,6 +850,7 @@ class BBSSession {
         this.loginUser(user);
       }, () => {
         this.pendingLogin = false;
+      queueMicrotask(() => this.flushPendingInput());
         if (this.sessionEnded) return;
         this.write(`\r\n${ansi.brightRed}    Error creating account. Please try again.${ansi.reset}\r\n`);
         this.state = STATES.LOGIN_USERNAME;

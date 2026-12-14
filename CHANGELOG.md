@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.3 — 2026-12-14
+
+### Fixed
+- Pipelined login input is buffered while async password verification runs instead of being dropped, so scripted clients sending username and password in one write still log in.
+
 ## 1.3.2 — 2026-12-14
 
 The three structural follow-ups from the 1.3.x reviews.
