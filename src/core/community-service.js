@@ -23,6 +23,9 @@ function cleanText(value, max, { multiline = false, ansi = false } = {}) {
   text = text.replace(/\r\n?/g, '\n');
   if (!multiline) text = text.replace(/\n+/g, ' ');
   text = text.replace(/[^\x09\x0a\x20-\x7e\x80-\uffff\x1b]/g, '');
+  // Lone escape introducers and C1 controls survive the sequence stripping
+  // above; they can still retitle or mangle a caller's terminal.
+  if (!ansi) text = text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, ' ');
   return text.trim().slice(0, max);
 }
 

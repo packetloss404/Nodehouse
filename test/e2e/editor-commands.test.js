@@ -25,7 +25,7 @@ test('editor commands rewrite the message before it is saved', async () => {
     assert.match(client.since(listed), /1 one/);
 
     await client.sendAndWait('/E 1 one edited', /│ /);
-    await client.sendAndWait('/D 2', /│ /);
+    await client.sendAndWait('/X 2', /│ /);
     await client.sendAndWait('/I 2 inserted line', /│ /);
     await client.sendAndWait('/S', /Message command:/);
     client.close();

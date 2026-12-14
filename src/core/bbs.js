@@ -86,8 +86,10 @@ const STATES = {
 
 // New commands and states need an explicit browse grant. Mixed menus allow
 // only their read and navigation commands, including scoped file downloads.
-const READ_ONLY_INPUT = {
-  [STATES.LOGON_SUMMARY]: true,
+// How many recent messages a conference list keeps addressable in a session.
+const MESSAGE_LIST_WINDOW = 200;
+
+const READ_ONLY_INPUT = {  [STATES.LOGON_SUMMARY]: true,
   [STATES.MOTD]: true,
   [STATES.MAIN_MENU]: /^[MEFDBTCNLORVWYUHIAKZSG?]?$/,
   [STATES.MESSAGE_BASES]: /^(?:[QNC]|\d+)?$/,
@@ -162,6 +164,8 @@ class BBSSession {
     this.packetService = security.packetService || null;
     this.fileService = security.fileService || null;
     this.loginAttempts = 0;
+    // Telnet byte-stream parser state, kept across reads.
+    this.telnetState = 'data';
     // Idle accounting: the limit depends on whether the caller has identified.
     this.lastActivity = Date.now();
     this.idleWarned = false;
@@ -207,8 +211,19 @@ class BBSSession {
     return config.statusRail !== false && process.env.NODEHOUSE_STATUS_RAIL !== '0';
   }
 
+  // Text-entry and transient states do not get the rail: repeating a cyan bar
+  // between every line of a message or chat makes the text unreadable.
+  static RAIL_SUPPRESSED = new Set([
+    'message_write_to', 'message_write_subject', 'message_write_body',
+    'private_mail_write_to', 'private_mail_write_subject', 'private_mail_write_body',
+    'chat_active', 'more_prompt', 'graffiti_write', 'note_write', 'porch_post',
+    'profile_edit', 'telegram_to', 'telegram_body', 'page_target', 'page_message',
+    'file_upload_name',
+  ]);
+
   drawRail() {
     if (!this.railEnabled() || !this.user) return;
+    if (BBSSession.RAIL_SUPPRESSED.has(this.state)) return;
     const status = this.getMainStatus();
     this.write(`\r\n${ansi.rail(status)}\r\n`);
   }
@@ -254,9 +269,26 @@ class BBSSession {
     for (let i = 0; i < buf.length; i++) {
       const byte = buf[i];
 
-      // Handle Telnet IAC sequences (skip them)
+      // Telnet parsing must survive chunk boundaries: a subnegotiation (SB…SE)
+      // can arrive split across reads, and a chunk-local skip would type its
+      // payload into the caller's input line.
+      const telnetState = this.telnetState || 'data';
+      if (telnetState !== 'data') {
+        if (telnetState === 'iac') {
+          if (byte === 0xFA) this.telnetState = 'sb';
+          else if (byte === 0xFB || byte === 0xFC || byte === 0xFD || byte === 0xFE) this.telnetState = 'option';
+          else this.telnetState = 'data';
+        } else if (telnetState === 'option') {
+          this.telnetState = 'data';
+        } else if (telnetState === 'sb') {
+          if (byte === 0xFF) this.telnetState = 'sbIac';
+        } else if (telnetState === 'sbIac') {
+          this.telnetState = byte === 0xF0 ? 'data' : 'sb';
+        }
+        continue;
+      }
       if (byte === 0xFF) {
-        i += 2; // Skip IAC + command + option
+        this.telnetState = 'iac';
         continue;
       }
 
@@ -319,6 +351,15 @@ class BBSSession {
     try {
       this.processInputUnchecked(input);
     } catch (error) {
+      // Report to the caller, and record it: an exception that only reaches the
+      // terminal is invisible to the operator.
+      console.error('[nodehouse] handler error', {
+        state: this.state,
+        user: this.user ? this.user.username : null,
+        node: this.nodeNum,
+        message: String(error?.message || error),
+        stack: error?.stack,
+      });
       const message = String(error?.message || 'Command failed')
         .replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))/g, '')
         .replace(/[\r\n\0]/g, ' ').slice(0, 120);
@@ -585,7 +626,9 @@ class BBSSession {
     const attempted = String(this.stateData.loginUsername || '');
     if (attempted.toUpperCase() === 'GUEST' && config.allowGuests !== false) {
       const guest = db.users.findByUsername('GUEST');
-      if (canBrowse(guest, config)) { this.loginUser(guest); return; }
+      // Only the seeded, flagged guest account is passwordless. A caller who
+      // once registered the name GUEST must not become a passwordless login.
+      if (guest && Number(guest.guest) === 1 && canBrowse(guest, config)) { this.loginUser(guest); return; }
     }
 
     const user = db.users.authenticate(this.stateData.loginUsername, input);
@@ -617,6 +660,11 @@ class BBSSession {
     const existing = db.users.findByUsername(input);
     if (existing) {
       this.write(`${ansi.brightRed}    That username is already taken!${ansi.reset}\r\n`);
+      this.prompt('Choose a username: ');
+      return;
+    }
+    if (/^(GUEST|SYSOP)$/i.test(input)) {
+      this.write(`${ansi.brightRed}    That name is reserved. Choose another.${ansi.reset}\r\n`);
       this.prompt('Choose a username: ');
       return;
     }
@@ -772,15 +820,16 @@ class BBSSession {
   showMainMenu(forceFull = false) {
     this.state = STATES.MAIN_MENU;
     this.nodeManager.setActivity(this.nodeNum, 'Main Menu');
+    const notice = [];
     if (this.user && this.user.guest) {
-      this.write(`${ansi.cyan}    Guest line — read only. Type NEW at logon to register.${ansi.reset}\r\n`);
+      notice.push(`${ansi.cyan}    Guest line — read only. Register any time with NEW at the login screen.${ansi.reset}`);
     }
     if (this.user && this.user.state === 'pending') {
-      this.write(`${ansi.brightYellow}    Account pending validation — read only for now.${ansi.reset}\r\n`);
+      notice.push(`${ansi.brightYellow}    Account pending validation — read only for now.${ansi.reset}`);
     }
     if (canWrite(this.user)) {
       if (this.user.quest_done_at) {
-        this.write(`${ansi.brightYellow}    ★ First Call${ansi.reset}\r\n`);
+        notice.push(`${ansi.brightYellow}    ★ First Call complete${ansi.reset}`);
       } else {
         const steps = [
           ['quest_read', 'Read a thread'],
@@ -788,21 +837,22 @@ class BBSSession {
           ['quest_chat', 'Say hello in chat'],
         ];
         const done = steps.filter(([key]) => this.user[key]).length;
-        if (done > 0 || this.user.total_calls <= 1) {
-          this.write(`${ansi.brightCyan}    FIRST CALL ${done}/3${ansi.reset}\r\n`);
-          for (const [key, label] of steps) {
-            this.write(`      ${this.user[key] ? `${ansi.brightGreen}[x]` : `${ansi.cyan}[ ]`}${ansi.brightWhite} ${label}${ansi.reset}\r\n`);
-          }
-        }
+        const labels = steps.map(([key, label]) => `${this.user[key] ? '[x]' : '[ ]'} ${label}`).join('  ');
+        notice.push(`${ansi.brightCyan}    FIRST CALL ${done}/3 ${ansi.brightWhite}${labels}${ansi.reset}`);
       }
     }
     const status = this.getMainStatus();
     const menuMode = status.menuMode;
     if (forceFull || menuMode === 'NOVICE') {
+      // Notices are written after the menu art: mainMenu begins with a screen
+      // clear that would otherwise erase them.
       this.write(ansi.art.mainMenu(status));
+      for (const line of notice) this.write(`${line}\r\n`);
       this.prompt('Main command (? for menu): ');
       return;
     }
+    // Terse modes draw the prompt last so it stays the caller's cue.
+    for (const line of notice) this.write(`${line}\r\n`);
     this.write(ansi.art.mainPrompt(status, menuMode === 'SUPER'));
   }
 
@@ -1029,7 +1079,10 @@ class BBSSession {
   showMessageList() {
     this.state = STATES.MESSAGE_LIST;
     const base = this.stateData.currentBase;
-    const msgs = db.messages.getByBase(base.id);
+    // Only the newest page of headers is needed to draw twenty rows; loading an
+    // entire conference (bodies included) cost seconds on a large board. The
+    // newest twenty are shown oldest-first, so `N` walks forward in time.
+    const msgs = db.messages.getRecentByBase(base.id, MESSAGE_LIST_WINDOW).slice(0, 20).reverse();
     this.stateData.messages = msgs;
     this.stateData.messageIndex = 0;
     this.stateData.scanMode = null;
@@ -1227,6 +1280,11 @@ class BBSSession {
   }
 
   showMessage(msg) {
+    // List and scan rows carry headers only; fetch the body on display so a
+    // caller never sees a blank message or marks unread content read.
+    if (msg && !msg.body && msg.id !== undefined) {
+      msg = db.messages.getById(msg.id) || msg;
+    }
     this.state = STATES.MESSAGE_READ;
     this.stateData.currentMessage = msg;
     const base = config.messageBases.find(item => item.id === msg.base_id);
@@ -1351,7 +1409,7 @@ class BBSSession {
         this.reader.markUnread(this.user.id, this.stateData.currentMessage.id,
           this.getAccessibleMessageBases());
         this.write(`${ansi.brightGreen}    Marked unread.${ansi.reset}\r\n`);
-        this.prompt('F/R/T/U/N/P/Q: ');
+        this.prompt('F/R/T/U/N/P/C/Q: ');
         break;
       case 'N':
         if (this.stateData.messageIndex < msgs.length - 1) {
@@ -1366,7 +1424,7 @@ class BBSSession {
           } else if (scanMode === 'BASE') {
             this.showMessageList();
           } else {
-            this.prompt('F/R/T/U/N/P/Q: ');
+            this.prompt('F/R/T/U/N/P/C/Q: ');
           }
         }
         break;
@@ -1376,7 +1434,7 @@ class BBSSession {
           this.showMessage(msgs[this.stateData.messageIndex]);
         } else {
           this.write(`${ansi.brightYellow}    Beginning of messages.${ansi.reset}\r\n`);
-          this.prompt('F/R/T/U/N/P/Q: ');
+          this.prompt('F/R/T/U/N/P/C/Q: ');
         }
         break;
       case 'Q':
@@ -1390,7 +1448,7 @@ class BBSSession {
         break;
       default:
         this.write(`${ansi.brightRed}    Invalid command!${ansi.reset}\r\n`);
-        this.prompt('F/R/T/U/N/P/Q: ');
+        this.prompt('F/R/T/U/N/P/C/Q: ');
         break;
     }
   }
@@ -1636,7 +1694,7 @@ class BBSSession {
       return;
     }
     if (command === '/?') {
-      this.write(`${ansi.cyan}    /L list  /E n text replace  /I n text insert  /D n delete  /T stats  /S save  /D draft  /A abort${ansi.reset}\r\n`);
+      this.write(`${ansi.cyan}    /L list  /E n text replace  /I n text insert  /X n delete  /T stats  /S save  /D draft  /A abort${ansi.reset}\r\n`);
       this.prompt('│ ');
       return;
     }
@@ -1666,7 +1724,7 @@ class BBSSession {
       this.prompt('│ ');
       return;
     }
-    const remove = input.match(/^\/D\s+(\d+)$/i);
+    const remove = input.match(/^\/X\s+(\d+)$/i);
     if (remove) {
       const index = Number(remove[1]) - 1;
       if (index < 0 || index >= this.stateData.messageLines.length) {
@@ -1713,7 +1771,9 @@ class BBSSession {
     for (const area of areas) {
       const num = String(area.id).padEnd(4);
       const name = area.name.padEnd(28);
-      const files = String(db.files.getByArea(area.id).length).padStart(5);
+      // Count only published files: quarantined and rejected uploads are not
+      // in the library a caller is browsing.
+      const files = String(db.fileLibrary.publishedByArea(area.id).length).padStart(5);
       screen += `${d}    │  ${y}${num}${w}${name} ${c}${files}              ${d}│\r\n`;
     }
 
@@ -2228,7 +2288,13 @@ class BBSSession {
   handleProfileEdit(input) {
     const parts = String(input || '').split('|').map((item) => item.trim());
     let birthday;
-    if (parts.length > 3 && /^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(parts[parts.length - 1])) {
+    const last = parts.length > 3 ? parts[parts.length - 1] : '';
+    if (/^\d{1,2}-\d{1,2}$/.test(last)) {
+      if (!/^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(last)) {
+        this.write(`${ansi.brightRed}    Birthday must be MM-DD, or leave the last field empty.${ansi.reset}\r\n`);
+        this.prompt('Card as display name | interests | short bio | birthday MM-DD: ');
+        return;
+      }
       birthday = parts.pop();
     }
     const [display_name = '', interests = '', ...bioParts] = parts;
@@ -2628,6 +2694,9 @@ class BBSSession {
         }
       }
     }
+    // The sender sees their own line too; otherwise a message in an empty room
+    // looks like it vanished.
+    this.write(`${ansi.brightGreen}<${this.user.username}>${ansi.reset} ${message}\r\n`);
   }
 
   // ─── GRAFFITI WALL ──────────────────────────────────────

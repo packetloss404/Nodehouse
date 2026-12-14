@@ -91,7 +91,13 @@ const ansi = {
   },
 
   // Strip ANSI codes from text (for length calculations)
-  stripCodes: (text) => text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, ''),
+  // Strip everything that draws: CSI (including ?/space intermediates), OSC
+  // strings terminated by BEL or ST, and single-character escapes. A CSI-only
+  // stripper leaves OSC payload visible and makes width calculations wrong.
+  stripCodes: (text) => String(text)
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+    .replace(/\x1b[@-Z\\-_]/g, ''),
 
   // Wrap plain caller-authored text without exceeding a terminal column.
   wrapText: (text, width = 52) => {

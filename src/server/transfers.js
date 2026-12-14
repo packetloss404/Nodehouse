@@ -40,7 +40,20 @@ function setupTransferRoutes(app, packetService, fileService) {
   });
 
   // File library: uploads land in quarantine; downloads are one-use links.
-  router.post('/file/upload/:areaId/:token', express.raw({ type: '*/*', limit: MAX_FILE_BYTES }), (req, res) => {
+  router.post('/file/upload/:areaId/:token',
+    // Validate the one-use token before any body is buffered: an unauthenticated
+    // caller must not be able to make the process hold megabytes of upload.
+    (req, res, next) => {
+      try {
+        if (!fileService.hasPendingUpload(req.params.token, Number(req.params.areaId))) {
+          return res.status(404).json({ error: 'Transfer expired or already used.' });
+        }
+        return next();
+      } catch {
+        return res.status(404).json({ error: 'Transfer expired or already used.' });
+      }
+    },
+    express.raw({ type: '*/*', limit: MAX_FILE_BYTES }), (req, res) => {
     noStore(res);
     try {
       const result = fileService.consumeUpload(req.params.token, Number(req.params.areaId), req.body);
@@ -73,7 +86,8 @@ function setupTransferRoutes(app, packetService, fileService) {
       const download = fileService.consumeBatchDownload(req.params.token);
       if (!download) return res.status(404).send('Transfer expired or already used.');
       res.set('Content-Type', download.mime);
-      res.set('Content-Disposition', `attachment; filename="${download.filename}"`);
+      res.set('Content-Disposition', 'attachment; filename="NODEHOUSE-BATCH.zip"');
+      res.once('finish', download.complete);
       return res.sendFile(download.path);
     } catch {
       return res.status(400).send('Invalid transfer.');
