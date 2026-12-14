@@ -170,14 +170,59 @@ const seedContent = {
 
 let db;
 
+// Asynchronous password hashing uses the same scrypt defaults, 64-byte key,
+// and salt format as the synchronous helpers so existing stored hashes verify
+// unchanged. A small queue caps concurrent scrypt work so a login burst cannot
+// exhaust libuv's threadpool.
+const MAX_CONCURRENT_SCRYPT = 4;
+let activeScryptOperations = 0;
+const scryptQueue = [];
+
+function runScryptAsync(password, salt) {
+  return new Promise((resolve, reject) => {
+    const start = () => {
+      activeScryptOperations += 1;
+      const finish = (error, derivedKey) => {
+        activeScryptOperations -= 1;
+        const next = scryptQueue.shift();
+        if (next) next();
+        if (error) reject(error);
+        else resolve(derivedKey);
+      };
+      try {
+        crypto.scrypt(password, salt, 64, finish);
+      } catch (error) {
+        activeScryptOperations -= 1;
+        const next = scryptQueue.shift();
+        if (next) next();
+        reject(error);
+      }
+    };
+    if (activeScryptOperations < MAX_CONCURRENT_SCRYPT) start();
+    else scryptQueue.push(start);
+  });
+}
+
 function hashPassword(password, salt) {
   if (!salt) salt = crypto.randomBytes(16).toString('hex');
   const hash = crypto.scryptSync(password, salt, 64).toString('hex');
   return { hash, salt };
 }
 
+async function hashPasswordAsync(password, salt) {
+  if (!salt) salt = crypto.randomBytes(16).toString('hex');
+  const hash = (await runScryptAsync(password, salt)).toString('hex');
+  return { hash, salt };
+}
+
 function verifyPassword(password, hash, salt) {
   const result = crypto.scryptSync(password, salt, 64);
+  const expected = Buffer.from(hash, 'hex');
+  return result.length === expected.length && crypto.timingSafeEqual(result, expected);
+}
+
+async function verifyPasswordAsync(password, hash, salt) {
+  const result = await runScryptAsync(password, salt);
   const expected = Buffer.from(hash, 'hex');
   return result.length === expected.length && crypto.timingSafeEqual(result, expected);
 }
@@ -830,9 +875,27 @@ const users = {
     return null;
   },
 
+  async authenticateAsync(username, password) {
+    const user = this.findByUsername(username);
+    if (!user) return null;
+    if (await verifyPasswordAsync(password, user.password_hash, user.password_salt)) {
+      return user;
+    }
+    return null;
+  },
+
   create(username, password, realName = '') {
     const { hash, salt } = hashPassword(password);
     const result = db.prepare(`
+      INSERT INTO users (username, password_hash, password_salt, real_name)
+      VALUES (?, ?, ?, ?)
+    `).run(username, hash, salt, realName);
+    return this.findByUsername(username);
+  },
+
+  async createAsync(username, password, realName = '') {
+    const { hash, salt } = await hashPasswordAsync(password);
+    db.prepare(`
       INSERT INTO users (username, password_hash, password_salt, real_name)
       VALUES (?, ?, ?, ?)
     `).run(username, hash, salt, realName);
@@ -939,6 +1002,11 @@ const users = {
 
   resetPassword(id, newPassword) {
     const { hash, salt } = hashPassword(newPassword);
+    db.prepare('UPDATE users SET password_hash = ?, password_salt = ? WHERE id = ?').run(hash, salt, id);
+  },
+
+  async resetPasswordAsync(id, newPassword) {
+    const { hash, salt } = await hashPasswordAsync(newPassword);
     db.prepare('UPDATE users SET password_hash = ?, password_salt = ? WHERE id = ?').run(hash, salt, id);
   },
 
@@ -2162,7 +2230,9 @@ module.exports = {
   transfers,
   offlinePackets,
   hashPassword,
+  hashPasswordAsync,
   verifyPassword,
+  verifyPasswordAsync,
   resolveBootstrapSysopPassword,
   resolveDatabasePath,
   doorDayKey,
