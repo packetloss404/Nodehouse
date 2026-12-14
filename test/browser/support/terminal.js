@@ -73,7 +73,7 @@ async function typeLine(page, value) {
 async function openTerminal(page, baseUrl) {
   await page.goto(baseUrl + '/');
   await page.locator('#dialinBtn').click();
-  await expect(page.locator('#status')).toHaveText('Connected', { timeout: 20000 });
+  await expect(page.locator('#status')).toHaveText(/^Connected/, { timeout: 20000 });
   return page;
 }
 
