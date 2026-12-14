@@ -62,8 +62,8 @@ function setupTransferRoutes(app, packetService, fileService) {
         ok: true,
         file: { id: result.file.id, filename: result.file.filename, state: result.file.state },
       });
-    } catch {
-      return res.status(400).json({ error: 'Upload rejected.' });
+    } catch (error) {
+      return res.status(400).json({ error: error && error.expose ? error.message : 'Upload rejected.' });
     }
   });
 
@@ -87,7 +87,14 @@ function setupTransferRoutes(app, packetService, fileService) {
       if (!download) return res.status(404).send('Transfer expired or already used.');
       res.set('Content-Type', download.mime);
       res.set('Content-Disposition', 'attachment; filename="NODEHOUSE-BATCH.zip"');
-      res.once('finish', download.complete);
+      let cleaned = false;
+      const complete = () => {
+        if (cleaned) return;
+        cleaned = true;
+        try { download.complete(); } catch { /* archive already gone */ }
+      };
+      res.once('finish', complete);
+      res.once('close', complete);
       return res.sendFile(download.path);
     } catch {
       return res.status(400).send('Invalid transfer.');

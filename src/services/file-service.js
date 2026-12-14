@@ -13,11 +13,53 @@ const { canWrite, canBrowse, canAccessFileArea } = require('../core/caller-acces
 const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
 const TRANSFER_TTL_MS = 30 * 60 * 1000;
 const MAX_ACTIVE_TRANSFERS = 3;
+const QUARANTINE_QUOTA_BYTES = 16 * 1024 * 1024;
+const UPLOAD_RATE_WINDOW_MINUTES = 15;
+const MAX_UPLOADS_PER_WINDOW = 10;
 const BATCH_MAX_FILES = 25;
 const BATCH_MAX_BYTES = 8 * 1024 * 1024;
+const BATCH_RATE_WINDOW_MINUTES = 15;
+const MAX_BATCHES_PER_WINDOW = 10;
+
+function clientError(message) {
+  const error = new Error(message);
+  error.expose = true;
+  return error;
+}
 
 function hashToken(token) {
   return crypto.createHash('sha256').update(String(token)).digest('hex');
+}
+
+function writeBlob(target, content) {
+  const temp = `${target}.tmp-${crypto.randomUUID()}`;
+  try {
+    fs.writeFileSync(temp, content, { flag: 'wx', mode: 0o600 });
+    fs.renameSync(temp, target);
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
+}
+
+// Quarantine storage is content-addressed, so uploading identical bytes again
+// can reuse the existing blob instead of failing with EEXIST.
+function storeQuarantineBlob(target, content) {
+  if (fs.existsSync(target)) {
+    try {
+      if (fs.readFileSync(target).equals(content)) return true;
+    } catch { /* fall through and replace */ }
+    writeBlob(target, content);
+    return false;
+  }
+  try {
+    fs.writeFileSync(target, content, { flag: 'wx', mode: 0o600 });
+    return false;
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    if (fs.readFileSync(target).equals(content)) return true;
+    writeBlob(target, content);
+    return false;
+  }
 }
 
 function expiry() {
@@ -75,11 +117,18 @@ class FileService {
   createUpload(user, { areaId, filename }) {
     const current = this.db.users.getById(user.id);
     if (!canWrite(current) || !this.hasAreaAccess(current, areaId)) {
-      throw new Error('Uploads require an active account with access to this area.');
+      throw clientError('Uploads require an active account with access to this area.');
     }
     const purpose = `file-upload:${Number(areaId)}`;
+    if (this.db.transfers.countRecent(user.id, 'file-upload:', UPLOAD_RATE_WINDOW_MINUTES) >= MAX_UPLOADS_PER_WINDOW) {
+      throw clientError(`Upload creation limit reached (${MAX_UPLOADS_PER_WINDOW} per ${UPLOAD_RATE_WINDOW_MINUTES} minutes). Try again later.`);
+    }
+    const pendingBytes = this.db.fileLibrary.quarantinedBytesByUploader(user.id);
+    if (pendingBytes >= QUARANTINE_QUOTA_BYTES) {
+      throw clientError(`Quarantine quota exceeded (${QUARANTINE_QUOTA_BYTES / (1024 * 1024)} MiB pending). Wait for the SysOp to review your uploads.`);
+    }
     if (this.db.transfers.countActive(user.id, purpose) >= MAX_ACTIVE_TRANSFERS) {
-      throw new Error('Too many active uploads. Use or let an earlier link expire.');
+      throw clientError('Too many active uploads. Use or let an earlier link expire.');
     }
     const token = crypto.randomBytes(32).toString('base64url');
     const safeName = String(filename || 'upload.bin').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80) || 'upload.bin';
@@ -93,8 +142,8 @@ class FileService {
   }
 
   consumeUpload(token, areaId, content) {
-    if (!Buffer.isBuffer(content) || content.length === 0) throw new Error('Empty upload.');
-    if (content.length > MAX_UPLOAD_BYTES) throw new Error('Upload too large.');
+    if (!Buffer.isBuffer(content) || content.length === 0) throw clientError('Empty upload.');
+    if (content.length > MAX_UPLOAD_BYTES) throw clientError('Upload too large.');
     const purpose = `file-upload:${Number(areaId)}`;
     const tokenHash = hashToken(token);
     const row = this.db.transfers.get(tokenHash, purpose);
@@ -102,9 +151,14 @@ class FileService {
     const current = this.db.users.getById(row.user_id);
     if (!canWrite(current) || !this.hasAreaAccess(current, areaId)) return null;
 
+    const pendingBytes = this.db.fileLibrary.quarantinedBytesByUploader(row.user_id);
+    if (pendingBytes + content.length > QUARANTINE_QUOTA_BYTES) {
+      throw clientError(`Quarantine quota exceeded (${QUARANTINE_QUOTA_BYTES / (1024 * 1024)} MiB pending). Wait for the SysOp to review your uploads.`);
+    }
+
     const sha256 = crypto.createHash('sha256').update(content).digest('hex');
     const target = path.join(this.quarantineDir, sha256);
-    fs.writeFileSync(target, content, { flag: 'wx', mode: 0o600 });
+    storeQuarantineBlob(target, content);
     const file = this.db.fileLibrary.createQuarantined({
       areaId: Number(areaId),
       filename: row.filename,
@@ -122,11 +176,16 @@ class FileService {
     const file = this.db.fileLibrary.get(fileId);
     if (!file || file.state !== 'quarantined') return null;
     const source = path.join(this.quarantineDir, file.sha256);
-    if (!fs.existsSync(source)) return null;
     const dir = path.join(this.libraryDir, file.sha256.slice(0, 2));
-    fs.mkdirSync(dir, { recursive: true });
     const target = path.join(dir, file.sha256);
-    fs.renameSync(source, target);
+    if (fs.existsSync(target)) {
+      // Another row with identical bytes was already published.
+      fs.rmSync(source, { force: true });
+    } else {
+      if (!fs.existsSync(source)) return null;
+      fs.mkdirSync(dir, { recursive: true });
+      fs.renameSync(source, target);
+    }
     this.db.fileLibrary.publish(fileId, { storageKey: path.relative(this.root, target), sha256: file.sha256 });
     return this.db.fileLibrary.get(fileId);
   }
@@ -134,7 +193,9 @@ class FileService {
   reject(fileId) {
     const file = this.db.fileLibrary.get(fileId);
     if (!file || file.state !== 'quarantined') return null;
-    fs.rmSync(path.join(this.quarantineDir, file.sha256), { force: true });
+    if (!this.db.fileLibrary.hasOtherQuarantinedSha(file.sha256, fileId)) {
+      fs.rmSync(path.join(this.quarantineDir, file.sha256), { force: true });
+    }
     this.db.fileLibrary.reject(fileId);
     return this.db.fileLibrary.get(fileId);
   }
@@ -170,17 +231,20 @@ class FileService {
   // and limited to files the caller may still access.
   createBatch(user) {
     const current = this.db.users.getById(user.id);
+    if (this.db.transfers.countRecent(user.id, 'file-batch', BATCH_RATE_WINDOW_MINUTES) >= MAX_BATCHES_PER_WINDOW) {
+      throw clientError(`Batch download limit reached (${MAX_BATCHES_PER_WINDOW} per ${BATCH_RATE_WINDOW_MINUTES} minutes). Try again later.`);
+    }
     const tagged = this.db.fileTags.list(user.id)
       .map((item) => this.db.fileLibrary.get(item.file_id))
       .filter((file) => file && file.state === 'published' && this.hasAreaAccess(current, file.area_id));
-    if (tagged.length === 0) throw new Error('No published files are tagged.');
+    if (tagged.length === 0) throw clientError('No published files are tagged.');
     const entries = [];
     for (const file of tagged.slice(0, BATCH_MAX_FILES)) {
       const full = path.join(this.root, file.storage_key);
       if (!fs.existsSync(full)) continue;
       entries.push({ name: file.filename, data: fs.readFileSync(full) });
     }
-    if (entries.length === 0) throw new Error('Tagged files are no longer available.');
+    if (entries.length === 0) throw clientError('Tagged files are no longer available.');
     const zip = createZip(entries, {
       entries: BATCH_MAX_FILES, entryBytes: MAX_UPLOAD_BYTES, totalBytes: BATCH_MAX_BYTES,
     });
@@ -212,7 +276,7 @@ class FileService {
     };
   }
 
-  // Remove expired batch archives and stale quarantined uploads.
+  // Remove expired batch archives and stale batch staging files.
   cleanup() {
     const cutoff = Date.now() - (48 * 60 * 60 * 1000);
     let removed = 0;

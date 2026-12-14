@@ -1467,6 +1467,26 @@ const fileLibrary = {
     return db.prepare("SELECT * FROM files WHERE state = 'quarantined' ORDER BY created_at ASC").all();
   },
 
+  // Total bytes a caller currently has waiting in quarantine, for the upload quota.
+  quarantinedBytesByUploader(uploadedBy) {
+    const id = Number(uploadedBy);
+    const row = db.prepare(`
+      SELECT COALESCE(SUM(size), 0) AS bytes FROM files
+      WHERE state = 'quarantined' AND uploaded_by = ?
+    `).get(Number.isFinite(id) ? id : String(uploadedBy));
+    return Number(row.bytes) || 0;
+  },
+
+  // Duplicate uploads share one content-addressed quarantine blob; a review of
+  // one row must not delete the blob another quarantined row still needs.
+  hasOtherQuarantinedSha(sha256, excludeId) {
+    return Boolean(db.prepare(`
+      SELECT 1 FROM files
+      WHERE state = 'quarantined' AND sha256 = ? AND id != ?
+      LIMIT 1
+    `).get(sha256, excludeId));
+  },
+
   publishedByArea(areaId) {
     return db.prepare("SELECT * FROM files WHERE area_id = ? AND state = 'published' ORDER BY created_at DESC")
       .all(Number(areaId));
