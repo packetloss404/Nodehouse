@@ -67,7 +67,7 @@ function setupAdminPanel(app, nodeManager, config, services = {}) {
       const token = generateToken();
       const actor = safeActor(user);
       ADMIN_SESSIONS.set(token, { expiresAt: Date.now() + ADMIN_SESSION_TTL_MS, actor });
-      res.json({ token, username: user.username, accessLevel: actor.accessLevel });
+      res.json({ token, id: actor.id, username: user.username, accessLevel: actor.accessLevel });
     } else {
       res.status(401).json({ error: 'Invalid credentials or insufficient access' });
     }
@@ -77,6 +77,10 @@ function setupAdminPanel(app, nodeManager, config, services = {}) {
     const token = req.headers['x-admin-token'];
     ADMIN_SESSIONS.delete(token);
     res.json({ ok: true });
+  });
+
+  app.get('/admin/api/me', requireAuth, (req, res) => {
+    res.json(req.adminActor);
   });
 
   // ─── Dashboard ───
@@ -100,7 +104,10 @@ function setupAdminPanel(app, nodeManager, config, services = {}) {
 
   // ─── Users ───
   app.get('/admin/api/users', requireAuth, requirePermission('MANAGE_USERS'), (req, res) => {
-    res.json(db.users.getAll());
+    res.json(db.users.getAll().map((user) => {
+      const full = db.users.getById(user.id) || {};
+      return { ...user, state: full.state, guest: full.guest ? 1 : 0 };
+    }));
   });
 
   app.get('/admin/api/users/pending', requireAuth, requirePermission('MANAGE_USERS'), (req, res) => {
@@ -393,7 +400,7 @@ function setupAdminPanel(app, nodeManager, config, services = {}) {
 function getAdminHTML(config) {
   const bbsName = config.bbsName || 'The Nodehouse';
   const messageBases = JSON.stringify(
-    config.messageBases.map(({ id, name, section }) => ({ id, name, section }))
+    config.messageBases.map(({ id, name, section, accessLevel }) => ({ id, name, section, accessLevel }))
   );
 
   return `<!DOCTYPE html>
@@ -415,9 +422,13 @@ function getAdminHTML(config) {
       min-height: 100vh; flex-direction: column;
     }
     .login-screen h1 { color: #00bfff; margin-bottom: 20px; font-size: 24px; }
+    .login-screen form { display: flex; flex-direction: column; width: 250px; }
+    .login-screen label {
+      color: #00bfff; font-size: 13px; margin-top: 8px; text-align: left;
+    }
     .login-screen input {
       background: #1a1a1a; border: 1px solid #00ff88; color: #00ff88;
-      padding: 10px 15px; margin: 5px 0; width: 250px; font-family: inherit;
+      padding: 10px 15px; margin: 5px 0; width: 100%; font-family: inherit;
       font-size: 14px;
     }
     .login-screen button {
@@ -426,7 +437,7 @@ function getAdminHTML(config) {
       font-family: inherit; font-weight: bold; font-size: 14px;
     }
     .login-screen button:hover { background: #00bfff; }
-    .login-error { color: #ff4444; margin-top: 10px; }
+    .login-error { color: #ff4444; margin-top: 10px; min-height: 1.2em; }
 
     #admin { display: none; }
     .header {
@@ -435,6 +446,8 @@ function getAdminHTML(config) {
       align-items: center;
     }
     .header h1 { color: #00bfff; font-size: 18px; }
+    .header-right { display: flex; align-items: center; gap: 15px; flex-wrap: wrap; }
+    .header-actor { color: #00ff88; font-size: 13px; }
     .header button {
       background: #333; color: #ff4444; border: 1px solid #ff4444;
       padding: 5px 15px; cursor: pointer; font-family: inherit;
@@ -449,6 +462,7 @@ function getAdminHTML(config) {
     }
     .nav button:hover, .nav button.active { background: #00ff88; color: #0a0a0a; }
     .content { padding: 20px; max-width: 1200px; margin: 0 auto; }
+    [hidden] { display: none !important; }
     .panel { display: none; }
     .panel.active { display: block; }
     .stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 15px; margin: 20px 0; }
@@ -468,37 +482,55 @@ function getAdminHTML(config) {
     .btn.danger { color: #ff4444; border-color: #ff4444; }
     .btn:hover { background: #00ff88; color: #0a0a0a; }
     .btn.danger:hover { background: #ff4444; color: #0a0a0a; }
-    h2 { color: #00bfff; margin-bottom: 15px; }
+    .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .btn:disabled:hover { background: #333; color: #00ff88; }
+    .btn.danger:disabled:hover { background: #333; color: #ff4444; }
+    .panel-error {
+      display: none; background: #2a1111; border: 1px solid #ff4444;
+      color: #ff7777; padding: 10px 12px; margin: 10px 0; white-space: pre-wrap;
+    }
+    .empty { color: #666; }
+    h2 { color: #00bfff; margin-bottom: 15px; margin-top: 20px; }
     .online-dot { color: #00ff88; }
   </style>
 </head>
 <body>
 
 <div class="login-screen" id="loginScreen">
-  <h1>${bbsName} SysOp Panel</h1>
-  <input type="text" id="loginUser" placeholder="Username">
-  <input type="password" id="loginPass" placeholder="Password">
-  <button onclick="doLogin()">Login</button>
-  <div class="login-error" id="loginError"></div>
+  <h1>${bbsName} Admin Panel</h1>
+  <form id="loginForm" novalidate>
+    <label for="loginUser">Username</label>
+    <input type="text" id="loginUser" name="username" placeholder="Username" autocomplete="username" autocapitalize="off" spellcheck="false" autofocus>
+    <label for="loginPass">Password</label>
+    <input type="password" id="loginPass" name="password" placeholder="Password" autocomplete="current-password">
+    <button type="submit">Login</button>
+  </form>
+  <div class="login-error" id="loginError" role="alert" aria-live="polite"></div>
 </div>
 
 <div id="admin">
   <div class="header">
-    <h1>${bbsName} SysOp Panel</h1>
-    <button onclick="doLogout()">Logout</button>
+    <h1>${bbsName} Admin Panel</h1>
+    <div class="header-right">
+      <span class="header-actor" id="headerActor"></span>
+      <button type="button" onclick="doLogout()">Logout</button>
+    </div>
   </div>
   <div class="nav">
-    <button class="active" onclick="showPanel('dashboard', this)">Dashboard</button>
-    <button onclick="showPanel('users', this)">Users</button>
-    <button onclick="showPanel('messages', this)">Messages</button>
-    <button onclick="showPanel('bulletins', this)">Bulletins</button>
-    <button onclick="showPanel('nodes', this)">Nodes</button>
-    <button onclick="showPanel('control', this)">Control Desk</button>
+    <button type="button" class="active" data-panel="dashboard" onclick="showPanel('dashboard', this)">Dashboard</button>
+    <button type="button" data-panel="users" data-min-level="200" onclick="showPanel('users', this)">Users</button>
+    <button type="button" data-panel="messages" onclick="showPanel('messages', this)">Messages</button>
+    <button type="button" data-panel="bulletins" onclick="showPanel('bulletins', this)">Bulletins</button>
+    <button type="button" data-panel="files" data-min-level="100" onclick="showPanel('files', this)">Files</button>
+    <button type="button" data-panel="nodes" onclick="showPanel('nodes', this)">Nodes</button>
+    <button type="button" data-panel="control" onclick="showPanel('control', this)">Control Desk</button>
+    <button type="button" data-panel="maintenance" data-min-level="200" onclick="showPanel('maintenance', this)">Maintenance</button>
   </div>
   <div class="content">
 
     <div class="panel active" id="panel-dashboard">
       <h2>Dashboard</h2>
+      <div class="panel-error" id="error-dashboard" role="alert" aria-live="polite"></div>
       <div class="stat-grid" id="statsGrid"></div>
       <h2>Recent Calls</h2>
       <table id="recentCalls"><tr><th>User</th><th>Node</th><th>Login</th><th>Logout</th></tr></table>
@@ -506,34 +538,47 @@ function getAdminHTML(config) {
 
     <div class="panel" id="panel-users">
       <h2>User Management</h2>
+      <div class="panel-error" id="error-users" role="alert" aria-live="polite"></div>
       <table id="usersTable"><tr><th>Username</th><th>Real Name</th><th>Level</th><th>Calls</th><th>Posts</th><th>Last Call</th><th>Actions</th></tr></table>
+      <h2>Pending Registrations</h2>
+      <table id="pendingUsersTable"><tr><th>Username</th><th>Real Name</th><th>Registered</th><th>Actions</th></tr></table>
     </div>
 
     <div class="panel" id="panel-messages">
       <h2>Message Management</h2>
+      <div class="panel-error" id="error-messages" role="alert" aria-live="polite"></div>
       <div id="msgBaseSelect" style="margin-bottom:15px;"></div>
       <table id="messagesTable"><tr><th>ID</th><th>From</th><th>To</th><th>Subject</th><th>Date</th><th>Actions</th></tr></table>
     </div>
 
     <div class="panel" id="panel-bulletins">
       <h2>Bulletins</h2>
-      <div style="margin-bottom:15px;">
+      <div class="panel-error" id="error-bulletins" role="alert" aria-live="polite"></div>
+      <div id="bulletinForm" data-min-level="200" style="margin-bottom:15px;">
         <input id="bulTitle" placeholder="Title" style="background:#1a1a1a;border:1px solid #333;color:#00ff88;padding:5px;font-family:inherit;width:300px;">
-        <button class="btn" onclick="addBulletin()">Add Bulletin</button>
+        <button type="button" class="btn" onclick="addBulletin()">Add Bulletin</button>
       </div>
-      <textarea id="bulBody" placeholder="Body" rows="4" style="background:#1a1a1a;border:1px solid #333;color:#00ff88;padding:5px;font-family:inherit;width:100%;margin-bottom:10px;"></textarea>
+      <textarea id="bulBody" placeholder="Body" rows="4" data-min-level="200" style="background:#1a1a1a;border:1px solid #333;color:#00ff88;padding:5px;font-family:inherit;width:100%;margin-bottom:10px;"></textarea>
       <table id="bulletinsTable"><tr><th>ID</th><th>Title</th><th>Author</th><th>Active</th><th>Date</th><th>Actions</th></tr></table>
+    </div>
+
+    <div class="panel" id="panel-files">
+      <h2>Pending File Uploads</h2>
+      <div class="panel-error" id="error-files" role="alert" aria-live="polite"></div>
+      <table id="filesTable"><tr><th>ID</th><th>Filename</th><th>Description</th><th>Area</th><th>Size</th><th>Uploaded By</th><th>Submitted</th><th>Actions</th></tr></table>
     </div>
 
     <div class="panel" id="panel-nodes">
       <h2>Online Nodes</h2>
+      <div class="panel-error" id="error-nodes" role="alert" aria-live="polite"></div>
       <table id="nodesTable"><tr><th>Node</th><th>User</th><th>Activity</th><th>Connected</th></tr></table>
     </div>
 
     <div class="panel" id="panel-control">
       <h2>Community Control Desk</h2>
+      <div class="panel-error" id="error-control" role="alert" aria-live="polite"></div>
       <div class="stat-grid" id="systemStatus"></div>
-      <h2>Porch & Moderation</h2>
+      <h2>Porch &amp; Moderation</h2>
       <table id="porchTable"><tr><th>Type</th><th>Title</th><th>Caller</th><th>Status</th><th>Actions</th></tr></table>
       <h2>Caller Cards</h2>
       <table id="profilesTable"><tr><th>Caller</th><th>Name</th><th>Interests</th><th>Visible</th><th>Actions</th></tr></table>
@@ -543,65 +588,228 @@ function getAdminHTML(config) {
       <table id="auditTable"><tr><th>When</th><th>Action</th><th>Target</th><th>Actor</th></tr></table>
     </div>
 
+    <div class="panel" id="panel-maintenance">
+      <h2>Maintenance</h2>
+      <div class="panel-error" id="error-maintenance" role="alert" aria-live="polite"></div>
+      <div class="stat-grid" id="maintenanceStatus"></div>
+      <div style="margin-bottom:15px; display:flex; gap:10px; flex-wrap:wrap;">
+        <button type="button" class="btn" onclick="maintenanceAction('drain')">Drain Board</button>
+        <button type="button" class="btn" onclick="maintenanceAction('open')">Reopen Board</button>
+        <button type="button" class="btn" onclick="maintenanceAction('backup')">Run Backup</button>
+      </div>
+      <h2>Maintenance Jobs</h2>
+      <table id="maintenanceJobs"><tr><th>Job</th><th>Last Run</th><th>Status</th><th>Result</th><th>Error</th></tr></table>
+    </div>
+
   </div>
 </div>
 
 <script>
 const tokenKey = 'nodehouse_admin_token';
+const actorKey = 'nodehouse_admin_actor';
 const legacyTokenKeys = ['packetbbs_admin_token', 'vibebbs_admin_token'];
+const ACCESS_MODERATOR = 100;
+const ACCESS_SYSOP = 200;
+
 let token = localStorage.getItem(tokenKey) || legacyTokenKeys.map(key => localStorage.getItem(key)).find(Boolean);
 if (token && !localStorage.getItem(tokenKey)) localStorage.setItem(tokenKey, token);
 legacyTokenKeys.forEach(key => localStorage.removeItem(key));
-if (token) { showAdmin(); loadDashboard(); }
+let actor = null;
+try {
+  const rawActor = localStorage.getItem(actorKey);
+  actor = rawActor ? JSON.parse(rawActor) : null;
+} catch (e) {
+  actor = null;
+}
+if (!actor || typeof actor !== 'object' || !actor.username) actor = null;
+
+function saveActor() {
+  if (actor) localStorage.setItem(actorKey, JSON.stringify(actor));
+  else localStorage.removeItem(actorKey);
+}
+
+function accessLevel() {
+  return actor ? Number(actor.accessLevel) || 0 : 0;
+}
+
+function hasAccess(minimum) {
+  return accessLevel() >= minimum;
+}
+
+function roleLabel(level) {
+  const value = Number(level) || 0;
+  if (value >= ACCESS_SYSOP) return 'SysOp';
+  if (value >= ACCESS_MODERATOR) return 'Moderator';
+  if (value >= 10) return 'Caller';
+  return 'Operator';
+}
+
+function updateHeader() {
+  const el = document.getElementById('headerActor');
+  if (!el) return;
+  if (!actor) {
+    el.textContent = '';
+    return;
+  }
+  el.textContent = 'Signed in as ' + actor.username + ' (' + roleLabel(actor.accessLevel) +
+    ', level ' + actor.accessLevel + ')';
+}
+
+function applyActorUI() {
+  document.querySelectorAll('[data-min-level]').forEach(el => {
+    const allowed = hasAccess(Number(el.dataset.minLevel));
+    if (el.closest('.nav')) {
+      el.style.display = allowed ? '' : 'none';
+    } else {
+      el.hidden = !allowed;
+    }
+  });
+}
 
 async function api(path, opts = {}) {
   opts.headers = { ...opts.headers, 'x-admin-token': token, 'Content-Type': 'application/json' };
-  const r = await fetch('/admin/api/' + path, opts);
-  if (r.status === 401) { doLogout(); return null; }
-  return r.json();
+  let r;
+  try {
+    r = await fetch('/admin/api/' + path, opts);
+  } catch (e) {
+    throw new Error('Connection error');
+  }
+  let data = null;
+  try {
+    const text = await r.text();
+    data = text ? JSON.parse(text) : null;
+  } catch (e) {
+    data = null;
+  }
+  if (r.status === 401) {
+    const message = (data && data.error) || 'Unauthorized';
+    doLogout();
+    const loginError = document.getElementById('loginError');
+    if (loginError) loginError.textContent = 'Session expired. Please sign in again.';
+    throw new Error(message);
+  }
+  if (!r.ok) {
+    const message = (data && data.error) || ('Request failed (HTTP ' + r.status + ')');
+    throw new Error(message);
+  }
+  return data;
+}
+
+function setPanelError(name, message) {
+  const el = document.getElementById('error-' + name);
+  if (!el) return;
+  el.textContent = message ? String(message) : '';
+  el.style.display = message ? 'block' : 'none';
+}
+
+function clearPanelError(name) {
+  setPanelError(name, '');
 }
 
 async function doLogin() {
+  const errEl = document.getElementById('loginError');
+  errEl.textContent = '';
   const u = document.getElementById('loginUser').value;
   const p = document.getElementById('loginPass').value;
   try {
     const r = await fetch('/admin/api/login', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username: u, password: p })
     });
-    const d = await r.json();
-    if (d.token) { token = d.token; localStorage.setItem(tokenKey, token); showAdmin(); loadDashboard(); }
-    else { document.getElementById('loginError').textContent = d.error || 'Login failed'; }
-  } catch(e) { document.getElementById('loginError').textContent = 'Connection error'; }
+    let d = null;
+    try { d = await r.json(); } catch (e) { d = null; }
+    if (r.ok && d && d.token) {
+      token = d.token;
+      actor = { id: d.id, username: d.username, accessLevel: d.accessLevel };
+      localStorage.setItem(tokenKey, token);
+      saveActor();
+      document.getElementById('loginPass').value = '';
+      showAdmin();
+      applyActorUI();
+      updateHeader();
+      loadDashboard();
+    } else {
+      errEl.textContent = (d && d.error) || 'Login failed';
+    }
+  } catch (e) {
+    errEl.textContent = 'Connection error';
+  }
+}
+
+function resetPanels() {
+  document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+  document.querySelectorAll('.nav button').forEach(b => b.classList.remove('active'));
+  const dashboard = document.getElementById('panel-dashboard');
+  if (dashboard) dashboard.classList.add('active');
+  const dashboardBtn = document.querySelector('.nav button[data-panel="dashboard"]');
+  if (dashboardBtn) dashboardBtn.classList.add('active');
 }
 
 function doLogout() {
-  api('logout', { method: 'POST' });
-  token = null; localStorage.removeItem(tokenKey); legacyTokenKeys.forEach(key => localStorage.removeItem(key));
-  document.getElementById('loginScreen').style.display = 'flex';
-  document.getElementById('admin').style.display = 'none';
+  const oldToken = token;
+  token = null;
+  actor = null;
+  localStorage.removeItem(tokenKey);
+  localStorage.removeItem(actorKey);
+  legacyTokenKeys.forEach(key => localStorage.removeItem(key));
+  if (oldToken) {
+    fetch('/admin/api/logout', {
+      method: 'POST',
+      headers: { 'x-admin-token': oldToken }
+    }).catch(() => {});
+  }
+  const loginScreen = document.getElementById('loginScreen');
+  const adminEl = document.getElementById('admin');
+  if (loginScreen) loginScreen.style.display = 'flex';
+  if (adminEl) adminEl.style.display = 'none';
+  const errEl = document.getElementById('loginError');
+  if (errEl) errEl.textContent = '';
+  resetPanels();
+  updateHeader();
+  applyActorUI();
+  const userField = document.getElementById('loginUser');
+  if (userField) userField.focus();
 }
 
 function showAdmin() {
   document.getElementById('loginScreen').style.display = 'none';
   document.getElementById('admin').style.display = 'block';
+  updateHeader();
+  applyActorUI();
 }
 
 function showPanel(name, btn) {
+  const panel = document.getElementById('panel-' + name);
+  if (!panel) return;
   document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
   document.querySelectorAll('.nav button').forEach(b => b.classList.remove('active'));
-  document.getElementById('panel-' + name).classList.add('active');
-  if (btn) btn.classList.add('active');
+  panel.classList.add('active');
+  if (btn) {
+    btn.classList.add('active');
+  } else {
+    const navBtn = document.querySelector('.nav button[data-panel="' + name + '"]');
+    if (navBtn) navBtn.classList.add('active');
+  }
   if (name === 'dashboard') loadDashboard();
   if (name === 'users') loadUsers();
   if (name === 'messages') loadMessages();
   if (name === 'bulletins') loadBulletins();
+  if (name === 'files') loadFiles();
   if (name === 'nodes') loadNodes();
   if (name === 'control') loadControlDesk();
+  if (name === 'maintenance') loadMaintenance();
 }
 
 async function loadDashboard() {
-  const d = await api('stats');
+  clearPanelError('dashboard');
+  let d;
+  try {
+    d = await api('stats');
+  } catch (e) {
+    setPanelError('dashboard', e.message);
+    return;
+  }
   if (!d) return;
   document.getElementById('statsGrid').innerHTML =
     statCard('Users', d.totalUsers) + statCard('Messages', d.totalMessages) +
@@ -609,7 +817,8 @@ async function loadDashboard() {
     statCard('Uptime', d.uptime);
   let rows = '<tr><th>User</th><th>Node</th><th>Login</th><th>Logout</th></tr>';
   (d.recentCalls || []).forEach(c => {
-    rows += '<tr><td>' + esc(c.username) + '</td><td>' + c.node_num + '</td><td>' + c.login_time + '</td><td>' + (c.logout_time || '<span class="online-dot">● online</span>') + '</td></tr>';
+    rows += '<tr><td>' + esc(c.username) + '</td><td>' + c.node_num + '</td><td>' + c.login_time + '</td><td>' +
+      (c.logout_time || '<span class="online-dot">● online</span>') + '</td></tr>';
   });
   document.getElementById('recentCalls').innerHTML = rows;
 }
@@ -618,84 +827,303 @@ function statCard(label, value) {
   return '<div class="stat-card"><div class="value">' + value + '</div><div class="label">' + label + '</div></div>';
 }
 
+function isGuestUser(u) {
+  return Boolean(u && (u.guest || String(u.username || '').toUpperCase() === 'GUEST'));
+}
+
+function isActiveSysOpUser(u) {
+  return Boolean(u && !isGuestUser(u) && Number(u.access_level) >= ACCESS_SYSOP && u.state === 'active');
+}
+
 async function loadUsers() {
-  const users = await api('users');
-  if (!users) return;
+  clearPanelError('users');
+  let users;
+  let pending;
+  try {
+    const results = await Promise.all([api('users'), api('users/pending')]);
+    users = results[0];
+    pending = results[1];
+  } catch (e) {
+    setPanelError('users', e.message);
+    return;
+  }
+  if (!Array.isArray(users)) {
+    setPanelError('users', 'Unexpected user list response');
+    return;
+  }
+  const activeSysops = users.filter(isActiveSysOpUser);
+  const canDelete = u => {
+    if (isGuestUser(u)) return { allowed: false, reason: 'The seeded GUEST account cannot be deleted' };
+    if (isActiveSysOpUser(u) && activeSysops.length <= 1) {
+      return { allowed: false, reason: 'The last active SysOp cannot be deleted' };
+    }
+    if (actor && Number(actor.id) === Number(u.id)) {
+      return { allowed: false, reason: 'You cannot delete your own active account' };
+    }
+    return { allowed: true, reason: '' };
+  };
   let rows = '<tr><th>Username</th><th>Real Name</th><th>Level</th><th>Calls</th><th>Posts</th><th>Last Call</th><th>Actions</th></tr>';
   users.forEach(u => {
-    rows += '<tr><td>' + esc(u.username) + '</td><td>' + esc(u.real_name||'') + '</td><td>' + u.access_level + '</td><td>' + u.total_calls + '</td><td>' + u.total_posts + '</td><td>' + (u.last_call_date||'Never') + '</td><td><button class="btn danger" onclick="deleteUser(' + u.id + ')">Del</button></td></tr>';
+    const del = canDelete(u);
+    const action = del.allowed
+      ? '<button type="button" class="btn danger" onclick="deleteUser(' + u.id + ')">Del</button>'
+      : '<button type="button" class="btn danger" disabled title="' + esc(del.reason) + '">Del</button>';
+    rows += '<tr><td>' + esc(u.username) + '</td><td>' + esc(u.real_name || '') + '</td><td>' +
+      u.access_level + '</td><td>' + u.total_calls + '</td><td>' + u.total_posts + '</td><td>' +
+      esc(u.last_call_date || 'Never') + '</td><td>' + action + '</td></tr>';
   });
   document.getElementById('usersTable').innerHTML = rows;
+
+  let pendingRows = '<tr><th>Username</th><th>Real Name</th><th>Registered</th><th>Actions</th></tr>';
+  if (!Array.isArray(pending) || pending.length === 0) {
+    pendingRows += '<tr><td colspan="4" class="empty">No pending registrations.</td></tr>';
+  } else {
+    pending.forEach(u => {
+      pendingRows += '<tr><td>' + esc(u.username) + '</td><td>' + esc(u.real_name || '') + '</td><td>' +
+        esc(u.created_at || '') + '</td><td>' +
+        '<button type="button" class="btn" onclick="reviewPendingUser(' + u.id + ', &#39;validate&#39;)">Validate</button> ' +
+        '<button type="button" class="btn danger" onclick="reviewPendingUser(' + u.id + ', &#39;reject&#39;)">Reject</button>' +
+        '</td></tr>';
+    });
+  }
+  document.getElementById('pendingUsersTable').innerHTML = pendingRows;
 }
 
 async function deleteUser(id) {
+  clearPanelError('users');
   if (!confirm('Delete this user?')) return;
-  await api('users/' + id, { method: 'DELETE' });
+  try {
+    await api('users/' + id, { method: 'DELETE' });
+  } catch (e) {
+    setPanelError('users', e.message);
+    return;
+  }
+  loadUsers();
+}
+
+async function reviewPendingUser(id, action) {
+  clearPanelError('users');
+  try {
+    await api('users/' + id + '/' + action, { method: 'POST' });
+  } catch (e) {
+    setPanelError('users', e.message);
+    return;
+  }
   loadUsers();
 }
 
 async function loadMessages(baseId) {
-  const bases = ${messageBases};
+  clearPanelError('messages');
+  const allMessageBases = ${messageBases};
+  const bases = allMessageBases.filter(b => b.accessLevel === undefined || hasAccess(Number(b.accessLevel)));
+  const selectEl = document.getElementById('msgBaseSelect');
+  if (bases.length === 0) {
+    selectEl.innerHTML = '';
+    setPanelError('messages', 'No conferences are available to this account');
+    return;
+  }
+  const selected = baseId || bases[0].id;
   let sel = '<select onchange="loadMsgBase(this.value)" style="background:#1a1a1a;border:1px solid #333;color:#00ff88;padding:5px;font-family:inherit;">';
-  bases.forEach(b => { sel += '<option value="' + b.id + '"' + (b.id === (baseId||1) ? ' selected' : '') + '>' + b.name + '</option>'; });
+  bases.forEach(b => {
+    sel += '<option value="' + b.id + '"' + (Number(b.id) === Number(selected) ? ' selected' : '') + '>' +
+      esc(b.name) + '</option>';
+  });
   sel += '</select>';
-  document.getElementById('msgBaseSelect').innerHTML = sel;
-  loadMsgBase(baseId || 1);
+  selectEl.innerHTML = sel;
+  await loadMsgBase(selected);
 }
 
 async function loadMsgBase(baseId) {
-  const msgs = await api('messages/' + baseId);
-  if (!msgs) return;
+  clearPanelError('messages');
+  let msgs;
+  try {
+    msgs = await api('messages/' + baseId);
+  } catch (e) {
+    setPanelError('messages', e.message);
+    return;
+  }
+  if (!Array.isArray(msgs)) {
+    setPanelError('messages', 'Unexpected message list response');
+    return;
+  }
   let rows = '<tr><th>ID</th><th>From</th><th>To</th><th>Subject</th><th>Date</th><th>Actions</th></tr>';
+  if (msgs.length === 0) {
+    rows += '<tr><td colspan="6" class="empty">No messages in this conference.</td></tr>';
+  }
   msgs.forEach(m => {
-    rows += '<tr><td>' + m.id + '</td><td>' + esc(m.from_user) + '</td><td>' + esc(m.to_user) + '</td><td>' + esc(m.subject) + '</td><td>' + m.created_at + '</td><td><button class="btn danger" onclick="deleteMsg(' + m.id + ')">Del</button></td></tr>';
+    rows += '<tr><td>' + m.id + '</td><td>' + esc(m.from_user) + '</td><td>' + esc(m.to_user) + '</td><td>' +
+      esc(m.subject) + '</td><td>' + esc(m.created_at) + '</td><td><button type="button" class="btn danger" onclick="deleteMsg(' +
+      m.id + ')">Del</button></td></tr>';
   });
   document.getElementById('messagesTable').innerHTML = rows;
 }
 
 async function deleteMsg(id) {
+  clearPanelError('messages');
   if (!confirm('Delete this message?')) return;
-  await api('messages/' + id, { method: 'DELETE' });
+  try {
+    await api('messages/' + id, { method: 'DELETE' });
+  } catch (e) {
+    setPanelError('messages', e.message);
+    return;
+  }
   loadMessages();
 }
 
 async function loadBulletins() {
-  const buls = await api('bulletins');
-  if (!buls) return;
+  clearPanelError('bulletins');
+  let buls;
+  try {
+    buls = await api('bulletins');
+  } catch (e) {
+    setPanelError('bulletins', e.message);
+    return;
+  }
+  if (!Array.isArray(buls)) {
+    setPanelError('bulletins', 'Unexpected bulletin list response');
+    return;
+  }
+  const manage = hasAccess(ACCESS_SYSOP);
   let rows = '<tr><th>ID</th><th>Title</th><th>Author</th><th>Active</th><th>Date</th><th>Actions</th></tr>';
   buls.forEach(b => {
-    rows += '<tr><td>' + b.id + '</td><td>' + esc(b.title) + '</td><td>' + esc(b.author) + '</td><td>' + (b.active ? '✓' : '✗') + '</td><td>' + b.created_at + '</td><td><button class="btn" onclick="toggleBul(' + b.id + ')">Toggle</button> <button class="btn danger" onclick="deleteBul(' + b.id + ')">Del</button></td></tr>';
+    const actions = manage
+      ? '<button type="button" class="btn" onclick="toggleBul(' + b.id + ')">Toggle</button> ' +
+        '<button type="button" class="btn danger" onclick="deleteBul(' + b.id + ')">Del</button>'
+      : '<span class="empty">View only</span>';
+    rows += '<tr><td>' + b.id + '</td><td>' + esc(b.title) + '</td><td>' + esc(b.author) + '</td><td>' +
+      (b.active ? '✓' : '✗') + '</td><td>' + esc(b.created_at) + '</td><td>' + actions + '</td></tr>';
   });
   document.getElementById('bulletinsTable').innerHTML = rows;
 }
 
 async function addBulletin() {
-  const title = document.getElementById('bulTitle').value;
-  const body = document.getElementById('bulBody').value;
-  if (!title || !body) return;
-  await api('bulletins', { method: 'POST', body: JSON.stringify({ title, body }) });
-  document.getElementById('bulTitle').value = '';
-  document.getElementById('bulBody').value = '';
+  clearPanelError('bulletins');
+  const titleEl = document.getElementById('bulTitle');
+  const bodyEl = document.getElementById('bulBody');
+  const title = titleEl.value;
+  const body = bodyEl.value;
+  if (!title || !body) {
+    setPanelError('bulletins', 'Title and body are required');
+    return;
+  }
+  try {
+    await api('bulletins', { method: 'POST', body: JSON.stringify({ title, body }) });
+  } catch (e) {
+    setPanelError('bulletins', e.message);
+    return;
+  }
+  titleEl.value = '';
+  bodyEl.value = '';
+  await loadBulletins();
+}
+
+async function toggleBul(id) {
+  clearPanelError('bulletins');
+  try {
+    await api('bulletins/' + id + '/toggle', { method: 'POST' });
+  } catch (e) {
+    setPanelError('bulletins', e.message);
+    return;
+  }
   loadBulletins();
 }
 
-async function toggleBul(id) { await api('bulletins/' + id + '/toggle', { method: 'POST' }); loadBulletins(); }
-async function deleteBul(id) { if (!confirm('Delete?')) return; await api('bulletins/' + id, { method: 'DELETE' }); loadBulletins(); }
+async function deleteBul(id) {
+  clearPanelError('bulletins');
+  if (!confirm('Delete?')) return;
+  try {
+    await api('bulletins/' + id, { method: 'DELETE' });
+  } catch (e) {
+    setPanelError('bulletins', e.message);
+    return;
+  }
+  loadBulletins();
+}
+
+async function loadFiles() {
+  clearPanelError('files');
+  let files;
+  try {
+    files = await api('files/pending');
+  } catch (e) {
+    setPanelError('files', e.message);
+    return;
+  }
+  if (!Array.isArray(files)) {
+    setPanelError('files', 'Unexpected pending file response');
+    return;
+  }
+  let rows = '<tr><th>ID</th><th>Filename</th><th>Description</th><th>Area</th><th>Size</th><th>Uploaded By</th><th>Submitted</th><th>Actions</th></tr>';
+  if (files.length === 0) {
+    rows += '<tr><td colspan="8" class="empty">No pending uploads.</td></tr>';
+  }
+  files.forEach(f => {
+    rows += '<tr><td>' + f.id + '</td><td>' + esc(f.filename || '') + '</td><td>' + esc(f.description || '') +
+      '</td><td>' + esc(f.area_id) + '</td><td>' + esc(f.size) + '</td><td>' + esc(f.uploaded_by) +
+      '</td><td>' + esc(f.created_at || '') + '</td><td>' +
+      '<button type="button" class="btn" onclick="reviewFile(' + f.id + ', &#39;approve&#39;)">Approve</button> ' +
+      '<button type="button" class="btn danger" onclick="reviewFile(' + f.id + ', &#39;reject&#39;)">Reject</button>' +
+      '</td></tr>';
+  });
+  document.getElementById('filesTable').innerHTML = rows;
+}
+
+async function reviewFile(id, action) {
+  clearPanelError('files');
+  try {
+    await api('files/' + id + '/' + action, { method: 'POST' });
+  } catch (e) {
+    setPanelError('files', e.message);
+    return;
+  }
+  loadFiles();
+}
 
 async function loadNodes() {
-  const nodes = await api('nodes');
-  if (!nodes) return;
+  clearPanelError('nodes');
+  let nodes;
+  try {
+    nodes = await api('nodes');
+  } catch (e) {
+    setPanelError('nodes', e.message);
+    return;
+  }
+  if (!Array.isArray(nodes)) {
+    setPanelError('nodes', 'Unexpected node list response');
+    return;
+  }
   let rows = '<tr><th>Node</th><th>User</th><th>Activity</th><th>Connected</th></tr>';
   nodes.forEach(n => {
-    rows += '<tr><td>' + n.nodeNum + '</td><td>' + esc(n.username||'(logging in)') + '</td><td>' + esc(n.activity||'Idle') + '</td><td>' + n.connectedAt + '</td></tr>';
+    rows += '<tr><td>' + n.nodeNum + '</td><td>' + esc(n.username || '(logging in)') + '</td><td>' +
+      esc(n.activity || 'Idle') + '</td><td>' + esc(n.connectedAt) + '</td></tr>';
   });
   document.getElementById('nodesTable').innerHTML = rows;
 }
 
 async function loadControlDesk() {
-  const results = await Promise.all([api('system/status'), api('community/porch'), api('audit?limit=50'), api('moderation'), api('community/profiles')]);
-  const status = results[0], posts = results[1], audit = results[2], moderation = results[3], profiles = results[4];
-  if (status && !status.error) {
+  clearPanelError('control');
+  const results = await Promise.allSettled([
+    api('system/status'),
+    api('community/porch'),
+    api('audit?limit=50'),
+    api('moderation'),
+    api('community/profiles')
+  ]);
+  const failures = [];
+  const valueAt = index => {
+    const result = results[index];
+    if (result.status === 'fulfilled') return result.value;
+    failures.push(result.reason && result.reason.message ? result.reason.message : 'Request failed');
+    return null;
+  };
+  const status = valueAt(0);
+  const posts = valueAt(1);
+  const audit = valueAt(2);
+  const moderation = valueAt(3);
+  const profiles = valueAt(4);
+  if (failures.length) setPanelError('control', Array.from(new Set(failures)).join(' | '));
+
+  if (status) {
     document.getElementById('systemStatus').innerHTML = statCard('Database', status.database ? 'ONLINE' : 'UNKNOWN') +
       statCard('Private Chats', status.activePrivateChats) + statCard('Pending Pages', status.pendingPages) +
       statCard('Memory', Math.round(status.memory.rss / 1048576) + ' MB');
@@ -705,54 +1133,151 @@ async function loadControlDesk() {
     posts.forEach(p => {
       rows += '<tr><td>' + esc(p.notice_type) + '</td><td>' + esc(p.title) + '</td><td>' +
         esc(p.author_username) + '</td><td>' + esc(p.status) + '</td><td>' +
-        '<button class="btn" onclick="moderatePorch(' + p.id + ',\\'active\\')">Approve</button> ' +
-        '<button class="btn danger" onclick="moderatePorch(' + p.id + ',\\'removed\\')">Remove</button></td></tr>';
+        '<button type="button" class="btn" onclick="moderatePorch(' + p.id + ', &#39;active&#39;)">Approve</button> ' +
+        '<button type="button" class="btn danger" onclick="moderatePorch(' + p.id + ', &#39;removed&#39;)">Remove</button></td></tr>';
     });
     document.getElementById('porchTable').innerHTML = rows;
   }
   if (Array.isArray(audit)) {
-    let rows = '<tr><th>When</th><th>Action</th><th>Target</th><th>Actor ID</th></tr>';
-    audit.forEach(e => { rows += '<tr><td>' + esc(e.created_at) + '</td><td>' + esc(e.action) +
-      '</td><td>' + esc(e.target_type + (e.target_id ? ':' + e.target_id : '')) + '</td><td>' +
-      esc(e.actor_user_id || 'system') + '</td></tr>'; });
+    let rows = '<tr><th>When</th><th>Action</th><th>Target</th><th>Actor</th></tr>';
+    audit.forEach(e => {
+      rows += '<tr><td>' + esc(e.created_at) + '</td><td>' + esc(e.action) +
+        '</td><td>' + esc(e.target_type + (e.target_id ? ':' + e.target_id : '')) + '</td><td>' +
+        esc(e.actor_user_id || 'system') + '</td></tr>';
+    });
     document.getElementById('auditTable').innerHTML = rows;
   }
   if (Array.isArray(moderation)) {
     let rows = '<tr><th>Target</th><th>Reason</th><th>State</th><th>Actions</th></tr>';
-    moderation.forEach(m => { rows += '<tr><td>' + esc(m.target_type + ':' + m.target_id) + '</td><td>' +
-      esc(m.reason) + '</td><td>' + esc(m.state) + '</td><td><button class="btn" onclick="resolveReport(' +
-      m.id + ',\\'resolved\\')">Resolve</button> <button class="btn danger" onclick="resolveReport(' + m.id +
-      ',\\'dismissed\\')">Dismiss</button></td></tr>'; });
+    moderation.forEach(m => {
+      rows += '<tr><td>' + esc(m.target_type + ':' + m.target_id) + '</td><td>' +
+        esc(m.reason) + '</td><td>' + esc(m.state) + '</td><td>' +
+        '<button type="button" class="btn" onclick="resolveReport(' + m.id + ', &#39;resolved&#39;)">Resolve</button> ' +
+        '<button type="button" class="btn danger" onclick="resolveReport(' + m.id + ', &#39;dismissed&#39;)">Dismiss</button>' +
+        '</td></tr>';
+    });
     document.getElementById('moderationTable').innerHTML = rows;
   }
   if (Array.isArray(profiles)) {
     let rows = '<tr><th>Caller</th><th>Name</th><th>Interests</th><th>Visible</th><th>Actions</th></tr>';
-    profiles.forEach(p => { rows += '<tr><td>' + esc(p.username) + '</td><td>' + esc(p.display_name) + '</td><td>' +
-      esc(p.interests) + '</td><td>' + (p.profile_visible ? 'yes' : 'no') + '</td><td>' +
-      (p.profile_visible ? '<button class="btn" onclick="setProfileVisibility(' + p.user_id + ',false)">Hide</button>' : '—') +
-      '</td></tr>'; });
+    profiles.forEach(p => {
+      rows += '<tr><td>' + esc(p.username) + '</td><td>' + esc(p.display_name) + '</td><td>' +
+        esc(p.interests) + '</td><td>' + (p.profile_visible ? 'yes' : 'no') + '</td><td>' +
+        (p.profile_visible ? '<button type="button" class="btn" onclick="setProfileVisibility(' + p.user_id + ',false)">Hide</button>' : '—') +
+        '</td></tr>';
+    });
     document.getElementById('profilesTable').innerHTML = rows;
   }
 }
 
 async function moderatePorch(id, state) {
-  await api('community/porch/' + id + '/moderate', { method: 'POST', body: JSON.stringify({ state }) });
+  clearPanelError('control');
+  try {
+    await api('community/porch/' + id + '/moderate', { method: 'POST', body: JSON.stringify({ state }) });
+  } catch (e) {
+    setPanelError('control', e.message);
+    return;
+  }
   loadControlDesk();
 }
 
 async function resolveReport(id, state) {
-  await api('moderation/' + id, { method: 'POST', body: JSON.stringify({ state }) });
+  clearPanelError('control');
+  try {
+    await api('moderation/' + id, { method: 'POST', body: JSON.stringify({ state }) });
+  } catch (e) {
+    setPanelError('control', e.message);
+    return;
+  }
   loadControlDesk();
 }
 
 async function setProfileVisibility(userId, visible) {
-  await api('community/profiles/' + userId + '/visibility', {
-    method: 'POST', body: JSON.stringify({ visible: visible })
-  });
+  clearPanelError('control');
+  try {
+    await api('community/profiles/' + userId + '/visibility', {
+      method: 'POST', body: JSON.stringify({ visible: visible })
+    });
+  } catch (e) {
+    setPanelError('control', e.message);
+    return;
+  }
   loadControlDesk();
 }
 
-function esc(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
+async function loadMaintenance() {
+  clearPanelError('maintenance');
+  let data;
+  try {
+    data = await api('maintenance');
+  } catch (e) {
+    setPanelError('maintenance', e.message);
+    return;
+  }
+  if (!data) return;
+  document.getElementById('maintenanceStatus').innerHTML =
+    statCard('Board State', data.draining ? 'DRAINING' : 'OPEN') +
+    statCard('Drain Active', data.draining ? 'YES' : 'NO');
+  const jobs = Array.isArray(data.jobs) ? data.jobs : [];
+  let rows = '<tr><th>Job</th><th>Last Run</th><th>Status</th><th>Result</th><th>Error</th></tr>';
+  if (jobs.length === 0) {
+    rows += '<tr><td colspan="5" class="empty">No maintenance jobs.</td></tr>';
+  }
+  jobs.forEach(job => {
+    rows += '<tr><td>' + esc(job.name) + '</td><td>' + esc(job.lastRunAt || 'Never') + '</td><td>' +
+      esc(job.lastStatus || '') + '</td><td>' + esc(job.lastResult || '') + '</td><td>' +
+      esc(job.lastError || '') + '</td></tr>';
+  });
+  document.getElementById('maintenanceJobs').innerHTML = rows;
+}
+
+async function maintenanceAction(action) {
+  clearPanelError('maintenance');
+  try {
+    await api('maintenance/' + action, { method: 'POST' });
+  } catch (e) {
+    setPanelError('maintenance', e.message);
+    return;
+  }
+  await loadMaintenance();
+}
+
+function esc(s) {
+  const d = document.createElement('div');
+  d.textContent = s === undefined || s === null ? '' : String(s);
+  return d.innerHTML;
+}
+
+document.getElementById('loginForm').addEventListener('submit', function (event) {
+  event.preventDefault();
+  doLogin();
+});
+
+async function startSession() {
+  if (!token) {
+    const userField = document.getElementById('loginUser');
+    if (userField) userField.focus();
+    return;
+  }
+  showAdmin();
+  if (!actor) {
+    try {
+      const me = await api('me');
+      if (me && me.username) {
+        actor = me;
+        saveActor();
+      }
+    } catch (e) {
+      return;
+    }
+  }
+  applyActorUI();
+  updateHeader();
+  loadDashboard();
+}
+
+startSession();
+
 </script>
 </body>
 </html>`;
