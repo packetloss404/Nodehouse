@@ -116,14 +116,28 @@ Stored terminal content is stripped of lone escape introducers and C1 controls.
 
 ## Tradeoffs and decisions
 
-**A plain status line, not a cursor-addressed overlay.** The first rail
-implementation used a scroll region and `ESC[25;1H`. It broke the 80-column
-assertions in three suites because flattened output merged the rail into the
-prompt — and those assertions are the product's layout contract. A normal
-output line is less elegant and cannot stay pinned while content scrolls, but
-it is verifiable on a 24-row client and in every test. The overlay was reverted
-deliberately; the remaining work (a true row-25 rail) is recorded in the
-backlog with its cost.
+**A true row-25 rail with flattened-stream boundaries.** Login establishes a
+24-row scrolling region (`ESC[1;24r`); the rail is drawn on row 25 inside a
+cursor save/restore (`ESC[s ESC[25;1H ESC[2K … ESC[u`) before each prompt and
+again after every `ESC[2J` clear. Screen clears wipe row 25, so the session
+watches its own writes and repaints the overlay without moving the cursor. The
+CRLF boundaries that keep the rail on its own line are placed inside an
+overlay's save/restore pair for the clear path, and around the sequence for the
+prompt path, so flattening escape codes in tests never merges rail text into a
+prompt while the 80-column contracts still hold.
+
+**Row-count rule.** The rail (and the 1..24 scroll region) is only used when the
+terminal has at least 25 rows. The browser terminal reports its fitted xterm
+rows/cols in the WebSocket URL query (`/ws?rows=30&cols=80`); WebSocket
+sessions pass that report to `BBSSession`. Clients that report no size — most
+raw Telnet clients, including the test harness — are assumed to have 25 rows so
+the rail remains visible on the default 25-row presentation area. Operators can
+override that assumption with `NODEHOUSE_TERMINAL_ROWS`, and
+`statusRail: false` / `NODEHOUSE_STATUS_RAIL=0` disables the rail and its scroll
+region entirely. Terminals reporting fewer than 25 rows keep the plain
+scrolling output. Disconnect resets the scroll region with `ESC[r`. The rail is
+always row 25 rather than the bottom of larger terminals, matching the 25-row
+board layout.
 
 **Fix the query, not the cache.** Caching the rail counts would have hidden a
 bad query behind a staleness bug. Rewriting it made the cache unnecessary.
@@ -142,9 +156,11 @@ with structural ones and made the release unreviewable.
 
 ## Remaining limitations
 
-- The persistent row-25 status rail across every screen is not implemented; the
-  rail is a printed line, and the main menu is the only screen using the full
-  80 columns.
+- The persistent row-25 status rail is now implemented and targets the 25-row
+  layout; on terminals taller than 25 rows the rows below 25 are left unused,
+  and a browser resize does not renegotiate the reported row count until the
+  next redial.
+- The main menu is the only screen using the full 80 columns.
 - Scrypt verification is synchronous, so authentication blocks the event loop;
   a bounded worker or async path is required before hostile load matters.
 - The transport servers still duplicate their session wiring.

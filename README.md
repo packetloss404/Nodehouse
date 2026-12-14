@@ -44,7 +44,7 @@ The [traditional BBS research and loop design](docs/TRADITIONAL-BBS-RESEARCH.md)
 - **SysOp Control Desk** — Role-separated moderator/SysOp permissions, profile and porch review, moderation queue, bounded audit history, MOTD/bulletin/user/message controls, node monitoring, and a token-authenticated dashboard
 - **File Libraries** - 4 areas for utilities, text files, caller uploads, and ANSI art, with uploads that wait in quarantine for approval, one-use download links, `FILE_ID.DIZ` descriptions, and tag-and-batch ZIPs
 - **Persistent Storage** — SQLite (better-sqlite3, WAL mode, 30 tables) with scrypt-hashed passwords and call logging
-- **Caller Comforts** - a status rail above every prompt, a read-only `GUEST` line, a First Call orientation quest, caller-card birthdays and call anniversaries, a note handed to the next caller, a door lobby with turns and rank, and an opt-in time bank
+- **Caller Comforts** - a status rail pinned on row 25 outside the 24-row scrolling region (re-emitted after every clear and prompt, disabled with `statusRail: false` or `NODEHOUSE_STATUS_RAIL=0`), a read-only `GUEST` line, a First Call orientation quest, caller-card birthdays and call anniversaries, a note handed to the next caller, a door lobby with turns and rank, and an opt-in time bank
 - **Deployment Guardrails** — Docker- and Railway-aware HTTP/Telnet ports, database health checks, secure production bootstrap, bounded login/registration/admin attempts, origin-checked WebSockets, CI, and end-to-end listener smoke tests
 
 ## Roadmap Summary
@@ -328,6 +328,8 @@ Board settings live in `config.json`; deployment and secrets use environment var
 | `NODEHOUSE_DB_PATH` | SQLite path; use `/app/data/nodehouse.db` with a persistent container volume |
 | `NODEHOUSE_SYSOP_PASSWORD` | Required strong seed password for a fresh production database |
 | `NODEHOUSE_ALLOWED_ORIGINS` | Optional comma-separated additional browser WebSocket origins |
+| `NODEHOUSE_STATUS_RAIL` | Set to `0` to disable the row-25 status rail and its scroll region |
+| `NODEHOUSE_TERMINAL_ROWS` | Row count assumed for clients that report none (default 25; below 25 disables the pinned rail) |
 
 ## Database
 

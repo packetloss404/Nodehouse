@@ -29,7 +29,9 @@ test('Last Callers shows one row per caller with a badge', async () => {
 
     assert.match(screen, /LogE2E/);
     assert.match(screen, /NEW/);
-    const sysopRows = screen.split('\r\n').filter((line) => /\bSysOp\b/.test(line));
+    // The pinned row-25 rail repeats the caller name, so count only table rows.
+    const sysopRows = screen.split(/\r?\n/)
+      .filter((line) => /\bSysOp\b/.test(line) && !/\| Mail \d+ \| New \d+ \|/.test(line));
     assert.equal(sysopRows.length, 1, 'one row per caller, not one per call');
     assert.match(sysopRows[0], /RETURNING|ONLINE/);
 

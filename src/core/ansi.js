@@ -13,6 +13,8 @@ const ansi = {
   restoreCursor: `${CSI}u`,
   hideCursor: `${CSI}?25l`,
   showCursor: `${CSI}?25h`,
+  scrollRegion: (top, bottom) => `${CSI}${top};${bottom}r`,
+  resetScrollRegion: `${CSI}r`,
 
   // Cursor movement
   up: (n = 1) => `${CSI}${n}A`,
@@ -127,10 +129,21 @@ const ansi = {
   morePrompt: `${CSI}96m── ${CSI}97m[C]ontinue, [S]top, [N]onstop ${CSI}96m──${CSI}0m`,
 };
 
-// The status rail is printed as the last line before each prompt. It is a
-// normal output line rather than a cursor-addressed overlay: overlays merge
-// into the surrounding text when a client or test flattens the stream, and the
-// 80-column contract is easier to keep with a plain line.
+// The status rail is pinned on row 25, outside the scrolling content region
+// (rows 1..24). The sequence saves the cursor, targets row 25, clears that row
+// and restores the cursor so drawing the rail never moves the caller's cursor.
+// Callers wrap it with CRLF boundaries so flattened test/client streams keep
+// the rail text on its own line instead of merging it into a prompt.
+ansi.railRow = 25;
+ansi.railSequence = (status = {}, row = ansi.railRow) =>
+  `${CSI}s${CSI}${row};1H${CSI}2K${ansi.rail(status)}${CSI}u`;
+
+// Cursor-preserving overlay used right after a screen clear: the CRLF
+// boundaries live inside the save/restore pair so the caller's cursor stays put
+// while a flattened stream still sees the rail as a complete line.
+ansi.railOverlay = (status = {}, row = ansi.railRow) =>
+  `${CSI}s\r\n${CSI}${row};1H${CSI}2K${ansi.rail(status)}\r\n${CSI}u`;
+
 ansi.rail = (status = {}) => {
   const parts = [];
   parts.push(`N${String(status.nodeNum || 0)}`);

@@ -14,6 +14,13 @@ const MAX_INPUT_BUFFER_LENGTH = 4096;
 const MAX_INPUT_CHUNK_BYTES = 64 * 1024;
 const MAX_LOGIN_ATTEMPTS_PER_SESSION = 5;
 const MIN_USER_PASSWORD_LENGTH = 8;
+// Row 25 is the pinned rail; rows 1..24 scroll. A terminal reporting fewer
+// than 25 rows keeps the plain, unpinned output (and no scroll region). Clients
+// that report no size (most Telnet clients) are assumed to have 25 rows; the
+// browser terminal reports its real size in the WebSocket URL query.
+const RAIL_ROW = 25;
+const RAIL_MIN_ROWS = 25;
+const DEFAULT_TERMINAL_ROWS = 25;
 
 const STATES = {
   LOGIN_USERNAME: 'login_username',
@@ -181,6 +188,15 @@ class BBSSession {
     this.previousState = null;
     this.pauseCallback = null;
 
+    // Terminal geometry reported by the transport (WebSocket query). Unknown
+    // clients fall back to DEFAULT_TERMINAL_ROWS; see railRowCount().
+    const reportedRows = Number(security.rows);
+    this.reportedRows = Number.isFinite(reportedRows) && reportedRows > 0
+      ? Math.floor(reportedRows)
+      : null;
+    this.scrollRegionActive = false;
+    this.drawingRail = false;
+
     // Door game instance
     this.doorGame = null;
 
@@ -196,7 +212,22 @@ class BBSSession {
   write(data) {
     try {
       // Normalize line endings: bare \n → \r\n for proper terminal display
-      const normalized = data.replace(/\r?\n/g, '\r\n');
+      let normalized = data.replace(/\r?\n/g, '\r\n');
+      // ESC[2J clears the whole display, including row 25. Re-pin the rail at
+      // the end of the same write so every cleared screen gets its rail back
+      // even when no prompt follows immediately (pagers, art, pause screens),
+      // and so callers still observe one output chunk per screen.
+      if (!this.drawingRail && normalized.includes('\x1b[2J')) {
+        const status = this.railStatus();
+        if (status) {
+          this.drawingRail = true;
+          try {
+            normalized += ansi.railOverlay(status, RAIL_ROW);
+          } finally {
+            this.drawingRail = false;
+          }
+        }
+      }
       this.transport.write(normalized);
     } catch (e) {
       // Connection may have closed
@@ -208,10 +239,26 @@ class BBSSession {
     this.write(`${ansi.brightCyan}    ${text}${ansi.brightWhite}`);
   }
 
-  // Row-25 status rail: drawn just before every prompt so it is present on any
-  // finished screen without each renderer knowing about it.
+  // Row-25 status rail. The actual screen is a 24-row scrolling region; the
+  // rail is drawn outside it and re-emitted on every prompt and after every
+  // clear, so it stays visible while the caller's content scrolls.
   railEnabled() {
     return config.statusRail !== false && process.env.NODEHOUSE_STATUS_RAIL !== '0';
+  }
+
+  railRowCount() {
+    if (this.reportedRows) return this.reportedRows;
+    const envRows = Number(process.env.NODEHOUSE_TERMINAL_ROWS);
+    if (Number.isFinite(envRows) && envRows > 0) return Math.floor(envRows);
+    return DEFAULT_TERMINAL_ROWS;
+  }
+
+  railFitsTerminal() {
+    return this.railRowCount() >= RAIL_MIN_ROWS;
+  }
+
+  railCanDisplay() {
+    return this.railEnabled() && this.railFitsTerminal();
   }
 
   // Text-entry and transient states do not get the rail: repeating a cyan bar
@@ -221,14 +268,56 @@ class BBSSession {
     'private_mail_write_to', 'private_mail_write_subject', 'private_mail_write_body',
     'chat_active', 'more_prompt', 'graffiti_write', 'note_write', 'porch_post',
     'profile_edit', 'telegram_to', 'telegram_body', 'page_target', 'page_message',
-    'file_upload_name',
+    'file_upload_name', 'goodbye',
   ]);
 
+  railStatus() {
+    if (!this.user || !this.railCanDisplay()) return null;
+    if (BBSSession.RAIL_SUPPRESSED.has(this.state)) return null;
+    return this.getMainStatus();
+  }
+
+  // Called just before every prompt. The leading/trailing CRLF keep the rail
+  // on its own line when a client or test flattens escape sequences.
   drawRail() {
-    if (!this.railEnabled() || !this.user) return;
-    if (BBSSession.RAIL_SUPPRESSED.has(this.state)) return;
-    const status = this.getMainStatus();
-    this.write(`\r\n${ansi.rail(status)}\r\n`);
+    const status = this.railStatus();
+    if (!status || this.drawingRail) return false;
+    this.drawingRail = true;
+    try {
+      this.write(`\r\n${ansi.railSequence(status, RAIL_ROW)}\r\n`);
+    } finally {
+      this.drawingRail = false;
+    }
+    return true;
+  }
+
+  // Called after any write that contains ESC[2J. The save/restore pair wraps
+  // the CRLF boundaries, so the caller's cursor is exactly where the content
+  // left it when this returns.
+  drawRailOverlay() {
+    const status = this.railStatus();
+    if (!status || this.drawingRail) return false;
+    this.drawingRail = true;
+    try {
+      this.write(ansi.railOverlay(status, RAIL_ROW));
+    } finally {
+      this.drawingRail = false;
+    }
+    return true;
+  }
+
+  // Establish the 24-row scrolling area and paint the rail once at login.
+  enableRailRegion() {
+    if (this.scrollRegionActive || !this.railCanDisplay()) return;
+    this.scrollRegionActive = true;
+    this.write(ansi.scrollRegion(1, RAIL_ROW - 1));
+    this.drawRailOverlay();
+  }
+
+  resetScrollRegion() {
+    if (!this.scrollRegionActive) return;
+    this.scrollRegionActive = false;
+    this.write(ansi.resetScrollRegion);
   }
 
   receiveAsync(message) {
@@ -772,6 +861,7 @@ class BBSSession {
     this.nodeManager.setUsername(this.nodeNum, user.username);
     this.nodeManager.setActivity(this.nodeNum, 'Reading logon summary');
     if (typeof this.security.onAuthenticated === 'function') this.security.onAuthenticated();
+    this.enableRailRegion();
 
     // Broadcast login notification
     this.nodeManager.broadcast(
@@ -3231,6 +3321,7 @@ class BBSSession {
   finalizeSession(action) {
     if (this.sessionEnded) return false;
     this.sessionEnded = true;
+    this.resetScrollRegion();
 
     if (this.activeDoorRun) {
       try { this.activeDoorRun.finish(); } catch {}
