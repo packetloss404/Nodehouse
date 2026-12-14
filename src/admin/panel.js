@@ -57,19 +57,23 @@ function setupAdminPanel(app, nodeManager, config, services = {}) {
   }
 
   // ─── Auth ───
-  app.post('/admin/api/login', loginRateLimit, (req, res) => {
-    const { username, password } = req.body;
-    if (typeof username !== 'string' || typeof password !== 'string') {
-      return res.status(400).json({ error: 'Username and password are required' });
-    }
-    const user = db.users.authenticate(username, password);
-    if (canWrite(user) && user.access_level >= ACCESS.MODERATOR) {
-      const token = generateToken();
-      const actor = safeActor(user);
-      ADMIN_SESSIONS.set(token, { expiresAt: Date.now() + ADMIN_SESSION_TTL_MS, actor });
-      res.json({ token, id: actor.id, username: user.username, accessLevel: actor.accessLevel });
-    } else {
-      res.status(401).json({ error: 'Invalid credentials or insufficient access' });
+  app.post('/admin/api/login', loginRateLimit, async (req, res, next) => {
+    try {
+      const { username, password } = req.body;
+      if (typeof username !== 'string' || typeof password !== 'string') {
+        return res.status(400).json({ error: 'Username and password are required' });
+      }
+      const user = await db.users.authenticateAsync(username, password);
+      if (canWrite(user) && user.access_level >= ACCESS.MODERATOR) {
+        const token = generateToken();
+        const actor = safeActor(user);
+        ADMIN_SESSIONS.set(token, { expiresAt: Date.now() + ADMIN_SESSION_TTL_MS, actor });
+        res.json({ token, id: actor.id, username: user.username, accessLevel: actor.accessLevel });
+      } else {
+        res.status(401).json({ error: 'Invalid credentials or insufficient access' });
+      }
+    } catch (error) {
+      next(error);
     }
   });
 
@@ -173,19 +177,23 @@ function setupAdminPanel(app, nodeManager, config, services = {}) {
     res.json({ ok: true });
   });
 
-  app.post('/admin/api/users/:id/reset-password', requireAuth, requirePermission('MANAGE_USERS'), (req, res) => {
-    if (typeof req.body.password !== 'string' || req.body.password.length < MIN_ADMIN_PASSWORD_LENGTH) {
-      return res.status(400).json({
-        error: `Password must be at least ${MIN_ADMIN_PASSWORD_LENGTH} characters`,
-      });
+  app.post('/admin/api/users/:id/reset-password', requireAuth, requirePermission('MANAGE_USERS'), async (req, res, next) => {
+    try {
+      if (typeof req.body.password !== 'string' || req.body.password.length < MIN_ADMIN_PASSWORD_LENGTH) {
+        return res.status(400).json({
+          error: `Password must be at least ${MIN_ADMIN_PASSWORD_LENGTH} characters`,
+        });
+      }
+      const targetId = parseInt(req.params.id);
+      const target = db.users.getById(targetId);
+      if (!target) return res.status(404).json({ error: 'User not found' });
+      await db.users.resetPasswordAsync(targetId, req.body.password);
+      community.recordAudit(req.adminActor, 'user.password_reset', 'user', req.params.id);
+      invalidateUserSessions(targetId);
+      res.json({ ok: true });
+    } catch (error) {
+      next(error);
     }
-    const targetId = parseInt(req.params.id);
-    const target = db.users.getById(targetId);
-    if (!target) return res.status(404).json({ error: 'User not found' });
-    db.users.resetPassword(targetId, req.body.password);
-    community.recordAudit(req.adminActor, 'user.password_reset', 'user', req.params.id);
-    invalidateUserSessions(targetId);
-    res.json({ ok: true });
   });
 
   // ─── Messages ───

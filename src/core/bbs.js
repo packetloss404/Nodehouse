@@ -164,6 +164,9 @@ class BBSSession {
     this.packetService = security.packetService || null;
     this.fileService = security.fileService || null;
     this.loginAttempts = 0;
+    // Set while an async password check or account creation is in flight; any
+    // further input for this session is discarded until it resolves.
+    this.pendingLogin = false;
     // Telnet byte-stream parser state, kept across reads.
     this.telnetState = 'data';
     // Idle accounting: the limit depends on whether the caller has identified.
@@ -257,7 +260,7 @@ class BBSSession {
   }
 
   handleData(data) {
-    if (this.sessionEnded) return;
+    if (this.sessionEnded || this.pendingLogin) return;
     this.lastActivity = Date.now();
     this.idleWarned = false;
     const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
@@ -312,6 +315,12 @@ class BBSSession {
         this.inputBuffer = '';
         this.processInput(input);
         if (this.sessionEnded) return;
+        // An async password check is now in flight; discard any pipelined
+        // bytes from this chunk rather than acting on them early.
+        if (this.pendingLogin) {
+          this.inputBuffer = '';
+          return;
+        }
         continue;
       }
 
@@ -334,6 +343,7 @@ class BBSSession {
 
   // Handle single-key input (no Enter required)
   handleSingleKey(data) {
+    if (this.pendingLogin) return null;
     const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
     for (let i = 0; i < buf.length; i++) {
       const byte = buf[i];
@@ -346,26 +356,38 @@ class BBSSession {
     return null;
   }
 
+  reportHandlerError(error) {
+    // Report to the caller, and record it: an exception that only reaches the
+    // terminal is invisible to the operator.
+    console.error('[nodehouse] handler error', {
+      state: this.state,
+      user: this.user ? this.user.username : null,
+      node: this.nodeNum,
+      message: String(error?.message || error),
+      stack: error?.stack,
+    });
+    const message = String(error?.message || 'Command failed')
+      .replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))/g, '')
+      .replace(/[\r\n\0]/g, ' ').slice(0, 120);
+    this.write(`${ansi.brightRed}    ${message}${ansi.reset}\r\n`);
+    this.prompt('Try again: ');
+  }
+
   processInput(input) {
-    if (this.sessionEnded) return;
+    if (this.sessionEnded || this.pendingLogin) return;
+    let result;
     try {
-      this.processInputUnchecked(input);
+      result = this.processInputUnchecked(input);
     } catch (error) {
-      // Report to the caller, and record it: an exception that only reaches the
-      // terminal is invisible to the operator.
-      console.error('[nodehouse] handler error', {
-        state: this.state,
-        user: this.user ? this.user.username : null,
-        node: this.nodeNum,
-        message: String(error?.message || error),
-        stack: error?.stack,
-      });
-      const message = String(error?.message || 'Command failed')
-        .replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))/g, '')
-        .replace(/[\r\n\0]/g, ' ').slice(0, 120);
-      this.write(`${ansi.brightRed}    ${message}${ansi.reset}\r\n`);
-      this.prompt('Try again: ');
+      this.reportHandlerError(error);
+      return;
     }
+    if (result && typeof result.then === 'function') {
+      return result.catch((error) => {
+        this.reportHandlerError(error);
+      });
+    }
+    return undefined;
   }
 
   processInputUnchecked(input) {
@@ -393,8 +415,7 @@ class BBSSession {
         this.handleLoginUsername(input);
         break;
       case STATES.LOGIN_PASSWORD:
-        this.handleLoginPassword(input);
-        break;
+        return this.handleLoginPassword(input);
       case STATES.NEW_USER_USERNAME:
         this.handleNewUserUsername(input);
         break;
@@ -405,8 +426,7 @@ class BBSSession {
         this.handleNewUserConfirm(input);
         break;
       case STATES.NEW_USER_REALNAME:
-        this.handleNewUserRealname(input);
-        break;
+        return this.handleNewUserRealname(input);
       case STATES.LOGON_SUMMARY:
         this.continueAfterLogon();
         break;
@@ -631,23 +651,30 @@ class BBSSession {
       if (guest && Number(guest.guest) === 1 && canBrowse(guest, config)) { this.loginUser(guest); return; }
     }
 
-    const user = db.users.authenticate(this.stateData.loginUsername, input);
-    if (!canBrowse(user, config)) {
-      this.loginAttempts += 1;
-      const remoteAllowed = this.security.recordLoginFailure
-        ? this.security.recordLoginFailure()
-        : true;
-      if (this.loginAttempts >= MAX_LOGIN_ATTEMPTS_PER_SESSION || !remoteAllowed) {
-        this.endConnection('Too many failed login attempts. Please try again later.');
+    this.pendingLogin = true;
+    return db.users.authenticateAsync(attempted, input).then((user) => {
+      this.pendingLogin = false;
+      if (this.sessionEnded) return;
+      if (!canBrowse(user, config)) {
+        this.loginAttempts += 1;
+        const remoteAllowed = this.security.recordLoginFailure
+          ? this.security.recordLoginFailure()
+          : true;
+        if (this.loginAttempts >= MAX_LOGIN_ATTEMPTS_PER_SESSION || !remoteAllowed) {
+          this.endConnection('Too many failed login attempts. Please try again later.');
+          return;
+        }
+        this.write(`\r\n${ansi.brightRed}    Invalid username or password!${ansi.reset}\r\n\r\n`);
+        this.state = STATES.LOGIN_USERNAME;
+        this.prompt('Username: ');
         return;
       }
-      this.write(`\r\n${ansi.brightRed}    Invalid username or password!${ansi.reset}\r\n\r\n`);
-      this.state = STATES.LOGIN_USERNAME;
-      this.prompt('Username: ');
-      return;
-    }
 
-    this.loginUser(user);
+      this.loginUser(user);
+    }, (error) => {
+      this.pendingLogin = false;
+      throw error;
+    });
   }
 
   handleNewUserUsername(input) {
@@ -704,18 +731,23 @@ class BBSSession {
   }
 
   handleNewUserRealname(input) {
-    try {
-      const user = db.users.create(this.stateData.newUsername, this.stateData.newPassword, input || '');
-      if (config.requireValidation === true || process.env.NODEHOUSE_REQUIRE_VALIDATION === '1') {
-        db.users.setState(user.id, 'pending');
-      }
-      this.write(`\r\n${ansi.brightGreen}    Account created successfully! Welcome, ${user.username}!${ansi.reset}\r\n`);
-      this.loginUser(user);
-    } catch (e) {
-      this.write(`\r\n${ansi.brightRed}    Error creating account. Please try again.${ansi.reset}\r\n`);
-      this.state = STATES.LOGIN_USERNAME;
-      this.prompt('Username: ');
-    }
+    this.pendingLogin = true;
+    return db.users.createAsync(this.stateData.newUsername, this.stateData.newPassword, input || '')
+      .then((user) => {
+        this.pendingLogin = false;
+        if (this.sessionEnded) return;
+        if (config.requireValidation === true || process.env.NODEHOUSE_REQUIRE_VALIDATION === '1') {
+          db.users.setState(user.id, 'pending');
+        }
+        this.write(`\r\n${ansi.brightGreen}    Account created successfully! Welcome, ${user.username}!${ansi.reset}\r\n`);
+        this.loginUser(user);
+      }, () => {
+        this.pendingLogin = false;
+        if (this.sessionEnded) return;
+        this.write(`\r\n${ansi.brightRed}    Error creating account. Please try again.${ansi.reset}\r\n`);
+        this.state = STATES.LOGIN_USERNAME;
+        this.prompt('Username: ');
+      });
   }
 
   loginUser(user) {

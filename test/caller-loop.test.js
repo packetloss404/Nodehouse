@@ -137,7 +137,7 @@ test('traditional caller loop preserves continuity from logon through newscan', 
   assert.ok(db.prepare('SELECT logout_time FROM call_log WHERE id = ?').get(callLogId).logout_time);
 });
 
-test('caller guardrails bound input, registration, and failed logins', () => {
+test('caller guardrails bound input, registration, and failed logins', async () => {
   if (!db || !db.open) db = database.init();
 
   const output = [];
@@ -164,7 +164,9 @@ test('caller guardrails bound input, registration, and failed logins', () => {
 
   for (let attempt = 0; attempt < 5; attempt += 1) {
     session.processInput('SysOp');
-    session.processInput('definitely-wrong');
+    // Password verification is asynchronous now, so wait for this attempt to
+    // settle before feeding the next username.
+    await session.processInput('definitely-wrong');
   }
 
   assert.equal(session.sessionEnded, true);
