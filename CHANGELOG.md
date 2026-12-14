@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.3.1 — 2026-12-14
+
+Follow-up hardening and UX pass from the 1.3.0 review. No migration required.
+
+### Fixed
+- The web terminal now takes keyboard focus after DIAL IN and after every redial, so typing works without clicking first.
+- Screen readers get an accessible terminal label, a status announcement on connect, and xterm screen-reader mode.
+- Narrow viewports shrink the terminal font to fit 80 columns, or tell the caller to rotate rather than wrapping every border.
+- The admin SPA surfaces API errors instead of showing an empty table, keeps typed input when a save fails, and uses a real form with labels so Enter submits.
+- Duplicate file uploads reuse the existing quarantine blob instead of failing.
+- Batch archives are removed when the download finishes or the request is aborted.
+
+### Added
+- Admin queues for pending uploads and pending registrations, plus maintenance controls (status, drain, reopen, backup) for SysOps.
+- Role-aware admin navigation and a signed-in username/role header.
+- Per-user upload quota (16 MiB pending) and rate limits (10 uploads and 10 batches per 15 minutes).
+- Guest account is protected from deletion in the UI, with the last SysOp and own account.
+
+### Changed
+- Admin message list filters restricted conferences for moderators.
 ## 1.3.0 — 2026-12-13
 
 A modernization and hardening release. No data migration is required; existing
