@@ -436,11 +436,14 @@ test('ANSI Gallery: curated works list with metadata, every piece fits 80 column
         assert.ok([...line].length <= 80, `work ${work.number} line exceeds 80 columns: ${JSON.stringify(line)}`);
       }
 
-      // The only escapes in the rendered screen are the screen clear and colour
-      // SGRs; no cursor/title/device-control sequence survives to the terminal.
+      // The only escapes in the rendered screen are the screen clear, colour
+      // SGRs, and the session's own row-25 rail overlay; no cursor/title/
+      // device-control sequence from the art survives to the terminal.
       const rawView = client.raw.subarray(rawStart).toString('utf8');
       const withoutClear = rawView.split('\x1b[2J\x1b[1;1H').join('');
-      const strayEscapes = withoutClear.match(/\x1b(?!\[[0-9;]*m)/g) || [];
+      const railOverlay = /\x1b\[s\r\n\x1b\[25;1H\x1b\[2K(?:\x1b\[[0-9;]*m|[^\x1b])*\x1b\[u/g;
+      const withoutRail = withoutClear.replace(railOverlay, '');
+      const strayEscapes = withoutRail.match(/\x1b(?!\[[0-9;]*m)/g) || [];
       assert.equal(strayEscapes.length, 0, `work ${work.number} leaked terminal-control escapes: ${JSON.stringify(rawView)}`);
 
       // Dismissing the pause returns to the gallery index.

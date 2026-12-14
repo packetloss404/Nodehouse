@@ -31,6 +31,13 @@ function createWebSocketServer(httpServer, nodeManager, config, services = {}) {
   });
 
   wss.on('connection', (ws, request) => {
+    // The browser terminal appends its fitted xterm rows/cols to the socket
+    // URL so the session knows whether row 25 exists before drawing the rail.
+    const requestUrl = new URL(request.url || '/ws', 'http://localhost');
+    const requestedRows = Number(requestUrl.searchParams.get('rows'));
+    const reportedRows = Number.isFinite(requestedRows) && requestedRows > 0
+      ? Math.floor(requestedRows)
+      : null;
     if (services.maintenance && services.maintenance.draining) {
       ws.send('The Nodehouse is in maintenance. Please call back shortly.\r\n');
       ws.close();
@@ -75,6 +82,7 @@ function createWebSocketServer(httpServer, nodeManager, config, services = {}) {
 
     const session = new BBSSession(transport, nodeNum, nodeManager, {
       ...services,
+      rows: reportedRows,
       transport: 'websocket',
       remoteAddr: connectionKey,
       onAuthenticated: releasePending,

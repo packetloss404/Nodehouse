@@ -426,7 +426,9 @@
         opened = true;
         term.textarea?.setAttribute('aria-label', TERMINAL_LABEL);
       }
-      fitTerminal();
+      // Fit synchronously so the WebSocket URL reports the real xterm rows and
+      // the server can decide whether row 25 exists before login.
+      applyFit();
       term.reset();
       term.write('\x1b[2mCONNECT 2400 — The Nodehouse\x1b[0m\r\n\r\n');
       statusEl.textContent = 'Carrier established';
@@ -450,7 +452,8 @@
         try { ws.close(); } catch { /* already closing */ }
       }
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-      ws = new WebSocket(proto + '//' + location.host + '/ws');
+      const geometry = new URLSearchParams({ rows: String(term.rows), cols: String(term.cols) });
+      ws = new WebSocket(proto + '//' + location.host + '/ws?' + geometry.toString());
 
       ws.onopen = () => {
         statusEl.textContent = CONNECTED_STATUS;
