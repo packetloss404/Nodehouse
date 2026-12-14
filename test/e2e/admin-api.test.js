@@ -26,7 +26,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { startBoard, register, adminLogin, adminFetch } = require('../helpers/board');
+const { startBoard, login, register, adminLogin, adminFetch } = require('../helpers/board');
 
 let board;
 let sysopToken;
@@ -142,6 +142,7 @@ test('role separation: level-100 reads community data but not user/system admin'
     '/admin/api/nodes',
     '/admin/api/messages/1',
     '/admin/api/bulletins',
+    '/admin/api/files/pending',
     '/admin/api/system/status',
   ];
   for (const path of readable) {
@@ -156,6 +157,12 @@ test('role separation: level-100 reads community data but not user/system admin'
     { method: 'DELETE', path: '/admin/api/bulletins/1' },
     { method: 'POST', path: `/admin/api/users/${callerB.id}/reset-password`, body: { password: 'long-enough-password' } },
     { method: 'DELETE', path: `/admin/api/users/${callerB.id}` },
+    { method: 'GET', path: '/admin/api/users/pending' },
+    { method: 'POST', path: `/admin/api/users/${callerB.id}/validate` },
+    { method: 'GET', path: '/admin/api/maintenance' },
+    { method: 'POST', path: '/admin/api/maintenance/drain' },
+    { method: 'POST', path: '/admin/api/maintenance/open' },
+    { method: 'POST', path: '/admin/api/maintenance/backup' },
   ];
   for (const entry of refused) {
     const init = { method: entry.method };
@@ -325,6 +332,56 @@ test('bulletins: list, require title+body, create, toggle, delete', async () => 
   assert.equal(deleted.status, 200);
   const afterDelete = await adminFetch(board, sysopToken, '/admin/api/bulletins');
   assert.ok(!afterDelete.body.some((item) => item.id === bulletin.id), 'the deleted bulletin should be gone');
+});
+
+test('file moderation queue: a moderator can list, approve, and reject pending uploads', async () => {
+  const client = await board.connectTelnet();
+  try {
+    await login(client, { username: callerA.username, password: callerA.password });
+    await client.sendAndWait('F', /Area #: /);
+    await client.sendAndWait('1', /Command: /);
+
+    const upload = async (name, contents) => {
+      await client.sendAndWait('U', /Upload filename: /);
+      const mark = client.mark();
+      await client.sendAndWait(name, /Press Enter to continue/);
+      const uploadPath = client.since(mark).match(/\/transfers\/file\/upload\/\d+\/[A-Za-z0-9_-]+/);
+      assert.ok(uploadPath, 'the upload link should be printed');
+      await client.sendAndWait('', /Command: /);
+      const posted = await board.fetch(uploadPath[0], {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: Buffer.from(contents),
+      });
+      assert.equal(posted.status, 201);
+      return (await posted.json()).file;
+    };
+
+    const approveMe = await upload('moderator-approve.txt', 'approve me');
+    const rejectMe = await upload('moderator-reject.txt', 'reject me');
+
+    const pending = await adminFetch(board, moderatorToken, '/admin/api/files/pending');
+    assert.equal(pending.status, 200);
+    assert.ok(pending.body.some((file) => file.id === approveMe.id && file.state === 'quarantined'));
+    assert.ok(pending.body.some((file) => file.id === rejectMe.id && file.state === 'quarantined'));
+
+    const approved = await adminFetch(board, moderatorToken, `/admin/api/files/${approveMe.id}/approve`, { method: 'POST' });
+    assert.equal(approved.status, 200);
+    assert.equal(approved.body.state, 'published');
+
+    const rejected = await adminFetch(board, moderatorToken, `/admin/api/files/${rejectMe.id}/reject`, { method: 'POST' });
+    assert.equal(rejected.status, 200);
+    assert.equal(rejected.body.state, 'rejected');
+
+    const after = await adminFetch(board, moderatorToken, '/admin/api/files/pending');
+    assert.ok(!after.body.some((file) => file.id === approveMe.id), 'approved upload leaves the queue');
+    assert.ok(!after.body.some((file) => file.id === rejectMe.id), 'rejected upload leaves the queue');
+
+    const missing = await adminFetch(board, moderatorToken, '/admin/api/files/999999/approve', { method: 'POST' });
+    assert.equal(missing.status, 404);
+  } finally {
+    client.close();
+  }
 });
 
 test('GET /admin/api/nodes reports the online nodes', async () => {
